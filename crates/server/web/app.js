@@ -48,6 +48,8 @@ const STR = {
   missing: ['已删除', '削除済み', 'deleted'], download: ['下载', 'ダウンロード', 'Download'], total: ['合计', '合計', 'Total'],
   tags: ['标签', 'タグ', 'Tags'], addTagShort: ['＋ 标签', '＋ タグ', '+ tag'],
   // storage page
+  took: ['处理用时', '処理時間', 'Processing took'], tAsr: ['识别', '認識', 'speech recognition'], tDiar: ['说话人分离', '話者分離', 'speaker separation'],
+  oneSpk: ['1（单人，更快）', '1（1人・高速）', '1 (single, faster)'],
   meetingData: ['会议数据（音频 + 数据库）', '会議データ（音声＋DB）', 'Meeting data (audio + database)'],
   modelsNote: ['另有识别模型 {s}（不随会议增长）。本应用合计 {t}。', '別に認識モデル {s}（会議数で増えません）。合計 {t}。', 'Plus {s} of speech models (fixed). App total {t}.'],
   overview: ['概览', '概要', 'Overview'], meetingsN: ['场会议', '件の会議', 'meetings'], hoursN: ['录音总时长', '録音の合計時間', 'Total recorded'], usedByApp: ['本应用占用', 'アプリ使用量', 'Used by this app'],
@@ -314,7 +316,7 @@ function renderNew(main, menu) {
   main.innerHTML = `<div class="page narrow"><div class="head">${menu}<h2>${esc(T('newMeeting'))}</h2></div>
     <div class="card"><label class="f" style="margin-top:0">${esc(T('title'))}</label><input type="text" id="ntitle" placeholder="${esc(fmtDate(Date.now()))}">
       <div class="row" style="margin-top:12px">
-        <label class="small">${esc(T('speakers'))} <select id="nspk" style="width:auto">${['0', '1', '2', '3', '4', '5', '6', '8', '10'].map((v) => `<option value="${v}">${v === '0' ? esc(T('auto')) : v}</option>`).join('')}</select></label>
+        <label class="small">${esc(T('speakers'))} <select id="nspk" style="width:auto">${['0', '1', '2', '3', '4', '5', '6', '8', '10'].map((v) => `<option value="${v}">${v === '0' ? esc(T('auto')) : v === '1' ? esc(T('oneSpk')) : v}</option>`).join('')}</select></label>
         <label class="small switch"><input type="checkbox" id="ncloud" checked> ${esc(T('allowCloud'))}</label></div></div>
     <div class="card"><h3>${esc(T('record'))}</h3>${secure ? '' : `<p class="notice">${esc(T('secureCtx'))}</p>`}
       <label class="small switch"><input type="checkbox" id="ntab" ${secure && navigator.mediaDevices?.getDisplayMedia ? '' : 'disabled'}> ${esc(T('captureTab'))}</label>
@@ -408,7 +410,7 @@ function renderDetail() {
     <div class="head" style="margin-top:8px"><h2 id="mtitle" style="cursor:text" title="✎">${esc(m.title)}</h2>${statusChip(m, p)}</div>
     <div class="muted small num">${esc(fmtDate(m.started_at))} · ${esc(fmtDur(m.duration_ms))} · ${d.segments.length} ${esc(T('lines'))}${d.language ? ' · ' + esc(d.language) : ''}
       ${d.usage.tokens_in ? ` · ${esc(T('usage'))} ${d.usage.tokens_in + d.usage.tokens_out} tokens${d.usage.cost_usd ? ' ≈ $' + d.usage.cost_usd.toFixed(3) : ''}` : ''}
-      · ${fmtSize(d.storage.audio_total + d.storage.transcript + d.storage.minutes + d.storage.corrections)}</div>
+      · ${fmtSize(d.storage.audio_total + d.storage.transcript + d.storage.minutes + d.storage.corrections)}${timingText(d.timings)}</div>
     <div class="row" style="margin-top:10px;gap:6px" id="tags">${(d.tags || []).map((t) => `<span class="chip tag">${esc(t)}<button data-t="${esc(t)}">×</button></span>`).join('')}
       <button class="ghost small" id="addtag">${esc(T('addTagShort'))}</button></div>
     ${isBusy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ''}
@@ -440,6 +442,14 @@ function renderDetail() {
   $('#bdel').onclick = async () => { if (!(await confirmBox(T('confirmDel', { n: 1 })))) return;
     try { await api('/api/meetings/' + m.id, { method: 'DELETE' }); await loadList(); location.hash = '#/library'; } catch (e) { toast(e.message); } };
   renderTab();
+}
+
+function fmtSecs(x) { x = Math.round(x); return x < 60 ? `${x}s` : `${Math.floor(x / 60)}m ${x % 60}s`; }
+function timingText(t) {
+  if (!t || !t.total) return '';
+  const sum = (pre) => Object.entries(t).filter(([k]) => k.startsWith(pre)).reduce((a, [, v]) => a + v, 0);
+  const parts = [[T('tAsr'), sum('asr:')], [T('tDiar'), sum('diarize:')]].filter((p) => p[1] > 0).map(([n, v]) => `${n} ${fmtSecs(v)}`);
+  return ` · ${esc(T('took'))} ${fmtSecs(t.total)}${parts.length ? ` (${esc(parts.join(' · '))})` : ''}`;
 }
 
 function renderTab() {

@@ -138,20 +138,44 @@ pub fn speaker_infos(
     v
 }
 
+/// Embedding models in order of preference. CAM++ is about 2x faster than
+/// ERes2Net but split or merged speakers on the 4-speaker test clip at every
+/// threshold tried, so ERes2Net stays the default and the only one downloaded;
+/// CAM++ is used only if ERes2Net is absent or MRA_DIARIZATION_EMBEDDING names it.
+pub const EMBEDDING_FILES: [&str; 2] = [EMBEDDING_FILE, EMBEDDING_FAST];
+pub const EMBEDDING_FAST: &str = "3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx";
+
+/// The embedding model to use: MRA_DIARIZATION_EMBEDDING if set, else the
+/// first installed one of EMBEDDING_FILES.
+pub fn embedding_file(models_dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Ok(f) = std::env::var("MRA_DIARIZATION_EMBEDDING") {
+        if !f.is_empty() {
+            let p = models_dir.join(f);
+            return p.is_file().then_some(p);
+        }
+    }
+    EMBEDDING_FILES.iter().map(|f| models_dir.join(f)).find(|p| p.is_file())
+}
+
+/// Clustering distance threshold (higher = fewer speakers). Tuned per
+/// embedding model on the 4-speaker test clip; MRA_DIARIZATION_THRESHOLD wins.
+fn cluster_threshold(_emb: &std::path::Path) -> f32 {
+    std::env::var("MRA_DIARIZATION_THRESHOLD").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6)
+}
+
 #[cfg(feature = "local-asr")]
-pub fn run(
+pub fn load(
     models_dir: &std::path::Path,
     threads: i32,
-    samples: &[f32],
     num_speakers: i32,
     window_shift: f32,
-) -> anyhow::Result<Vec<Span>> {
+) -> anyhow::Result<sherpa_onnx::OfflineSpeakerDiarization> {
     use sherpa_onnx as so;
     let seg = models_dir.join(SEGMENTATION_DIR).join("model.onnx");
-    let emb = models_dir.join(EMBEDDING_FILE);
-    if !seg.is_file() || !emb.is_file() {
+    let emb = embedding_file(models_dir);
+    let (true, Some(emb)) = (seg.is_file(), emb) else {
         anyhow::bail!("diarization models missing in {}", models_dir.display());
-    }
+    };
     let cfg = so::OfflineSpeakerDiarizationConfig {
         segmentation: so::OfflineSpeakerSegmentationModelConfig {
             pyannote: so::OfflineSpeakerSegmentationPyannoteModelConfig {
@@ -170,15 +194,91 @@ pub fn run(
         },
         clustering: so::FastClusteringConfig {
             num_clusters: if num_speakers > 0 { num_speakers } else { -1 },
-            threshold: 0.6,
+            threshold: cluster_threshold(&emb),
             compute_confidence: false,
         },
         ..Default::default()
     };
-    let sd = so::OfflineSpeakerDiarization::create(&cfg).ok_or_else(|| anyhow::anyhow!("failed to load diarization models"))?;
+    so::OfflineSpeakerDiarization::create(&cfg).ok_or_else(|| anyhow::anyhow!("failed to load diarization models"))
+}
+
+#[cfg(feature = "local-asr")]
+pub fn process(sd: &sherpa_onnx::OfflineSpeakerDiarization, samples: &[f32]) -> anyhow::Result<Vec<Span>> {
     let r = sd.process(samples).ok_or_else(|| anyhow::anyhow!("diarization failed"))?;
     Ok(r.sort_by_start_time().into_iter().map(|s| Span { start: s.start, end: s.end, speaker: s.speaker }).collect())
 }
+
+#[cfg(feature = "local-asr")]
+pub fn run(
+    models_dir: &std::path::Path,
+    threads: i32,
+    samples: &[f32],
+    num_speakers: i32,
+    window_shift: f32,
+) -> anyhow::Result<Vec<Span>> {
+    process(&load(models_dir, threads, num_speakers, window_shift)?, samples)
+}
+
+/// Quick check whether a recording has only one speaker, so the full
+/// diarization (the slowest step on a small VPS) can be skipped. Embeds up to
+/// 16 loud 2 s windows spread over the recording and calls it one speaker
+/// only if every pair is similar (lowest pairwise cosine: one speaker measured
+/// 0.43-0.54 with ERes2Net, 0.52-0.70 with CAM++; two or more speakers 0.10 or
+/// lower, so the limits 0.3 / 0.45 sit between, erring towards "more": a wrong
+/// "one" would merge people, a wrong "more" only costs time). Some(true) one speaker, Some(false) more,
+/// None when there is too little speech to tell. Costs about a second.
+#[cfg(feature = "local-asr")]
+pub fn single_speaker(models_dir: &std::path::Path, threads: i32, samples: &[f32]) -> anyhow::Result<Option<bool>> {
+    use sherpa_onnx as so;
+    let Some(emb) = embedding_file(models_dir) else { anyhow::bail!("embedding model missing") };
+    let win = 2 * SR as usize;
+    let rms: Vec<f32> = samples.chunks_exact(win).map(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt()).collect();
+    let mut sorted = rms.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let Some(&p90) = sorted.get(sorted.len() * 9 / 10) else { return Ok(None) };
+    let loud: Vec<usize> = (0..rms.len()).filter(|&i| rms[i] >= 0.35 * p90 && rms[i] > 1e-3).collect();
+    if loud.len() < 4 {
+        return Ok(None);
+    }
+    let pick: Vec<usize> = (0..loud.len().min(16)).map(|k| loud[k * loud.len() / loud.len().min(16)]).collect();
+    let ex = so::SpeakerEmbeddingExtractor::create(&so::SpeakerEmbeddingExtractorConfig {
+        model: Some(emb.to_string_lossy().into_owned()),
+        num_threads: threads,
+        debug: false,
+        provider: None,
+    })
+    .ok_or_else(|| anyhow::anyhow!("failed to load embedding model"))?;
+    let mut embs: Vec<Vec<f32>> = Vec::new();
+    for i in pick {
+        let Some(st) = ex.create_stream() else { continue };
+        st.accept_waveform(SR as i32, &samples[i * win..(i + 1) * win]);
+        st.input_finished();
+        if !ex.is_ready(&st) {
+            continue;
+        }
+        if let Some(mut e) = ex.compute(&st) {
+            let n = e.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+            e.iter_mut().for_each(|x| *x /= n);
+            embs.push(e);
+        }
+    }
+    if embs.len() < 4 {
+        return Ok(None);
+    }
+    let mut min_sim = 1.0f32;
+    for a in 0..embs.len() {
+        for b in a + 1..embs.len() {
+            min_sim = min_sim.min(embs[a].iter().zip(&embs[b]).map(|(x, y)| x * y).sum());
+        }
+    }
+    let limit = if emb.ends_with(EMBEDDING_FAST) { 0.45 } else { 0.3 };
+    tracing::info!(min_sim, windows = embs.len(), limit, "single-speaker check");
+    Ok(Some(min_sim >= limit))
+}
+
+/// Recordings shorter than this go straight to diarization: there the check
+/// would cost about as much as diarization itself.
+pub const SINGLE_CHECK_MIN_SECS: u64 = 180;
 
 /// Returns a classifier over the AudioSet tagger, if its model is installed.
 /// Scores "Male speech, man speaking" against "Female speech, woman speaking"

@@ -64,6 +64,10 @@ pub fn init_server_tables(db: &Db) -> Result<()> {
     if !cols.iter().any(|c| c == "tags") {
         db.conn.execute_batch("ALTER TABLE web_meta ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")?;
     }
+    if !cols.iter().any(|c| c == "timings") {
+        // Seconds per processing step, e.g. {"asr:mic": 4.1, "diarize:mic": 1.9, "total": 7.0}.
+        db.conn.execute_batch("ALTER TABLE web_meta ADD COLUMN timings TEXT NOT NULL DEFAULT '{}'")?;
+    }
     Ok(())
 }
 

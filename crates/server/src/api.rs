@@ -327,10 +327,11 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
                       "gender": r.get::<_, String>(3)?, "pitch_hz": r.get::<_, Option<f64>>(4)?, "talk_ms": r.get::<_, i64>(5)?}))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let (language, error): (String, String) = db
+    let (language, error, timings): (String, String, String) = db
         .conn
-        .query_row("SELECT language,error FROM web_meta WHERE meeting_id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row("SELECT language,error,timings FROM web_meta WHERE meeting_id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap_or_default();
+    let timings: Value = serde_json::from_str(&timings).unwrap_or(json!({}));
     let corrections = db.corrections(&id)?;
     let storage = mra_core::storage::meeting_storage(&db, &id, state.ui_lang(), true)?;
     let tags: Value = db
@@ -345,7 +346,7 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
         "meeting": m, "segments": segments, "summary": summary, "analysis": analysis, "speakers": speakers,
         "language": language, "error": error, "corrections": corrections, "progress": progress,
         "usage": {"tokens_in": tin, "tokens_out": tout, "cost_usd": cost},
-        "llm_configured": llm_configured, "storage": storage, "tags": tags,
+        "llm_configured": llm_configured, "storage": storage, "tags": tags, "timings": timings,
     })))
 }
 

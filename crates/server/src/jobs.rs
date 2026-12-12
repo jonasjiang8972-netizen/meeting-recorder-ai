@@ -29,6 +29,10 @@ pub async fn worker(state: Shared, mut rx: tokio::sync::mpsc::UnboundedReceiver<
             );
         }
         state.progress.lock().unwrap().remove(&id);
+        let _ = state.db.lock().unwrap().conn.execute(
+            "UPDATE web_meta SET timings=json_set(COALESCE(NULLIF(timings,''),'{}'),'$.total',?2) WHERE meeting_id=?1",
+            params![id, (t0.elapsed().as_secs_f64() * 10.0).round() / 10.0],
+        );
         tracing::info!(meeting = %id, secs = t0.elapsed().as_secs_f32(), ok = r.is_ok(), "job end");
         #[cfg(feature = "local-asr")]
         if state.cfg.profile == Profile::Lite {
@@ -99,6 +103,7 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     let mut speaker_rows: Vec<(String, i32, String, String, Option<f32>, i64)> = Vec::new();
     let mut next_speaker = 1usize;
     let mut duration_ms = 0i64;
+    let mut timings: Vec<(String, f32)> = Vec::new();
 
     for (kind, path, _) in tracks.iter() {
         let stage = format!("asr:{}", kind.as_str());
@@ -123,14 +128,26 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
             let n = if *kind == TrackKind::Mic && two_tracks { 0 } else { num_speakers };
             let t_d = std::time::Instant::now();
             let res = tokio::task::spawn_blocking(move || {
-                let spans = crate::diarize::run(&dir, threads, &s, n, shift)?;
+                // One speaker (chosen at upload, or detected on a long recording):
+                // skip diarization, the slowest step on a small server.
+                let one = n == 1
+                    || (n == 0
+                        && secs >= crate::diarize::SINGLE_CHECK_MIN_SECS
+                        && matches!(crate::diarize::single_speaker(&dir, threads, &s), Ok(Some(true))));
+                let spans = if one {
+                    vec![crate::diarize::Span { start: 0.0, end: s.len() as f32 / audio::SR as f32, speaker: 0 }]
+                } else {
+                    crate::diarize::run(&dir, threads, &s, n, shift)?
+                };
                 let cls = crate::diarize::gender_classifier(&dir, threads);
                 let cls_ref = cls.as_ref().map(|c| c as &dyn Fn(&[f32]) -> Option<&'static str>);
                 let infos = crate::diarize::speaker_infos(&s, &spans, cls_ref);
                 anyhow::Ok((spans, infos))
             })
             .await?;
-            tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, diarize_s = t_d.elapsed().as_secs_f32(), "diarization done");
+            let d_s = t_d.elapsed().as_secs_f32();
+            timings.push((format!("diarize:{}", kind.as_str()), d_s));
+            tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, diarize_s = d_s, "diarization done");
             match res {
                 Ok(v) if !v.0.is_empty() => diar = Some(v),
                 Ok(_) => {}
@@ -193,7 +210,9 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
                 }
             }
         };
-        tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, asr_s = t_asr.elapsed().as_secs_f32(), utterances = utts.len(), "asr done");
+        let a_s = t_asr.elapsed().as_secs_f32();
+        timings.push((stage.clone(), a_s));
+        tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, asr_s = a_s, utterances = utts.len(), "asr done");
 
         // 3. Speaker names in order of first appearance.
         let mut speakers: Vec<Option<String>> = vec![None; utts.len()];
@@ -249,9 +268,12 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
         )?;
     }
     let lang = dominant_lang(rows.iter().map(|r| &r.1));
+    let tm: serde_json::Map<String, serde_json::Value> =
+        timings.iter().map(|(k, v)| (k.clone(), serde_json::json!((*v as f64 * 10.0).round() / 10.0))).collect();
     tx.execute(
-        "INSERT INTO web_meta(meeting_id,language) VALUES(?1,?2) ON CONFLICT(meeting_id) DO UPDATE SET language=excluded.language, error=''",
-        params![id, lang],
+        "INSERT INTO web_meta(meeting_id,language,timings) VALUES(?1,?2,?3)
+         ON CONFLICT(meeting_id) DO UPDATE SET language=excluded.language, timings=excluded.timings, error=''",
+        params![id, lang, serde_json::Value::Object(tm).to_string()],
     )?;
     tx.execute("UPDATE meetings SET duration_ms=?2 WHERE id=?1", params![id, duration_ms])?;
     tx.commit()?;

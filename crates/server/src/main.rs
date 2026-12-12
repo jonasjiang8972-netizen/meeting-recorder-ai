@@ -3,10 +3,12 @@
 //! `mra-server`               run the server (config from MRA_* env vars)
 //! `mra-server model-list P`  print the model files for profile P (lite|full),
 //!                            one `url<TAB>target` per line, for download-models.sh
+//! `mra-server bench FILE`    time each processing step on this machine
 
 mod api;
 mod asr;
 mod audio;
+mod bench;
 mod config;
 mod diarize;
 mod jobs;
@@ -49,6 +51,10 @@ async fn main() -> Result<()> {
             println!("{url}\t{target}");
         }
         return Ok(());
+    }
+    if args.get(1).map(String::as_str) == Some("bench") {
+        let f = args.get(2).ok_or_else(|| anyhow::anyhow!("usage: mra-server bench <audio file>"))?;
+        return bench::run(f).await;
     }
 
     tracing_subscriber::fmt()
