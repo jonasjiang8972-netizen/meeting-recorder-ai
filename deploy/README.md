@@ -21,10 +21,15 @@
 
 ## 直接部署（推荐，不用在服务器上编译）
 
-GitHub Actions 会把每次提交编译成镜像，发布到 `ghcr.io/jonasjiang8972-netizen/meeting-recorder-ai/mra-server`（amd64 和 arm64）。在一台全新的 Linux VPS 上用 root 执行两行：
+GitHub Actions 会把每次提交编译成镜像，公开发布到 `ghcr.io/jonasjiang8972-netizen/meeting-recorder-ai/mra-server`（amd64 和 arm64，无需登录即可拉取）。在一台全新的 Linux VPS 上用 root 执行一行：
 
 ```bash
-curl -fsSL https://get.docker.com | sh
+curl -fsSL https://raw.githubusercontent.com/jonasjiang8972-netizen/meeting-recorder-ai/claude/project-thread-oxvggi/deploy/install.sh | sh
+```
+
+它会安装 Docker（已装则跳过）、给 2 GB 内存的机器加 2 GB swap、拉取镜像、生成配置并启动。已经装好 Docker 的话，也可以不用脚本：
+
+```bash
 docker run --rm -it -v /opt/meeting-recorder:/out ghcr.io/jonasjiang8972-netizen/meeting-recorder-ai/mra-server setup && cd /opt/meeting-recorder && docker compose up -d
 ```
 
@@ -36,11 +41,9 @@ docker run --rm -it -v /opt/meeting-recorder:/out ghcr.io/jonasjiang8972-netizen
 
 首次启动会下载模型（lite 约 290 MB），然后打开 `https://你的域名` 登录。记得在云服务商的安全组里放行 80 和 443 端口。
 
-已经克隆了仓库的话，也可以用 `sh deploy/install.sh`：它会顺便装 Docker、给 2 GB 内存的机器加 2 GB swap，再做上面同样的事。
-
 升级：`cd /opt/meeting-recorder && docker compose pull && docker compose up -d`。
 
-国内服务器：先 `export MRA_MODEL_MIRROR=cn`，`install.sh` 会用阿里云镜像装 Docker，模型从 ModelScope 下载。拉取 ghcr.io 慢的话需要给 Docker 配置镜像加速或代理。
+国内服务器：用 `curl -fsSL <上面的地址> | MRA_MODEL_MIRROR=cn sh`，会用阿里云镜像装 Docker，模型从 ModelScope 下载。拉取 ghcr.io 慢的话需要给 Docker 配置镜像加速或代理。
 
 ## 自己构建（Docker Compose）
 

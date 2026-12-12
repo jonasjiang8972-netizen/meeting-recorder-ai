@@ -1,5 +1,6 @@
 #!/bin/sh
 # One-step install on a fresh Linux VPS (run as root):
+#   curl -fsSL https://raw.githubusercontent.com/jonasjiang8972-netizen/meeting-recorder-ai/claude/project-thread-oxvggi/deploy/install.sh | sh
 #   sh install.sh            # interactive
 #   MRA_DOMAIN=x.example.com MRA_PASSWORD=... sh install.sh   # unattended
 # Installs Docker if missing, writes the deployment to /opt/meeting-recorder
@@ -27,9 +28,18 @@ fi
 
 mkdir -p "$DIR"
 docker pull "$IMAGE"
-TTY=""; [ -t 0 ] && TTY="-it"
-docker run --rm $TTY -v "$DIR:/out" \
-  -e MRA_DOMAIN -e MRA_PROFILE -e MRA_PASSWORD -e MRA_UI_LANG -e MRA_MODEL_MIRROR -e MRA_IMAGE="$IMAGE" \
-  "$IMAGE" setup
+run_setup() {
+  docker run --rm "$@" -v "$DIR:/out" \
+    -e MRA_DOMAIN -e MRA_PROFILE -e MRA_PASSWORD -e MRA_UI_LANG -e MRA_MODEL_MIRROR -e MRA_IMAGE="$IMAGE" \
+    "$IMAGE" setup
+}
+# Under `curl … | sh` stdin is the script, so ask the questions on the terminal.
+if [ -t 0 ]; then
+  run_setup -it
+elif (exec </dev/tty) 2>/dev/null; then
+  run_setup -it </dev/tty
+else
+  run_setup
+fi
 cd "$DIR" && docker compose up -d
 echo "Logs: cd $DIR && docker compose logs -f app"
