@@ -36,6 +36,12 @@ pnpm tauri build           # 打包 dmg / msi / nsis
 cargo run --release -p meeting-recorder-ai --example asr_smoke -- <models_dir> a.wav b.wav
 ```
 
+## 安装与更新
+
+下载安装包：[全部版本](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/releases)（macOS 14.2+ 的 `.dmg`，Windows 的 `-setup.exe` 或 `.msi`）。
+每个版本都保留，可随时装回旧版本。应用内“设置 → 版本与更新”可检查并安装新版本，会议和设置不受影响。
+发布流程见 [docs/RELEASING.md](docs/RELEASING.md)，变更见 [CHANGELOG.md](CHANGELOG.md)。
+
 ## 数据与隐私
 
 - 会议数据只在本机：`<应用数据目录>/meetings.db` 与 `meetings/<日期_主题_id>/`（`mic.wav`、`system.wav`、`transcript.txt`、`minutes.md`、`minutes.docx`）。

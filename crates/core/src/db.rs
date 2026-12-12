@@ -156,8 +156,58 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
 );
 "#;
 
+/// Current database schema version. Bump it and append a step to `MIGRATIONS`
+/// whenever a release changes the schema; never edit a shipped step.
+pub const SCHEMA_VERSION: i64 = 1;
+
+/// Migration steps; `MIGRATIONS[i]` takes the schema from version `i` to `i + 1`.
+/// Step 0 is the MVP schema, which `SCHEMA` already creates.
+const MIGRATIONS: &[&str] = &[""];
+
+fn migrate(conn: &Connection) -> Result<()> {
+    let mut v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    while v < SCHEMA_VERSION {
+        let step = MIGRATIONS[v as usize];
+        conn.execute_batch(&format!(
+            "BEGIN; {step}; PRAGMA user_version = {next}; COMMIT;",
+            next = v + 1
+        ))
+        .with_context(|| format!("migrate database schema v{v} -> v{}", v + 1))?;
+        v += 1;
+    }
+    Ok(())
+}
+
+/// Copies `meetings.db` to `backups/meetings-v{N}-{timestamp}.db` next to it.
+fn backup_before_migration(path: &Path, from_version: i64) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new(".")).join("backups");
+    std::fs::create_dir_all(&dir)?;
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("db");
+    let ts = chrono::Utc::now().format("%Y%m%d%H%M%S");
+    let dest = dir.join(format!("{stem}-v{from_version}-{ts}.db"));
+    let conn = Connection::open(path)?;
+    conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])
+        .with_context(|| format!("back up database to {}", dest.display()))?;
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
+        // Before an app update migrates an existing database, keep a copy of it
+        // so the person's data survives even a failed migration.
+        if path.exists() {
+            let probe = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
+            let v: i64 = probe.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            drop(probe);
+            if v < SCHEMA_VERSION {
+                backup_before_migration(path, v)?;
+            } else if v > SCHEMA_VERSION {
+                anyhow::bail!(
+                    "database schema v{v} is newer than this app supports (v{SCHEMA_VERSION}); \
+                     install the newer version again"
+                );
+            }
+        }
         let conn = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
         Self::init(conn)
     }
@@ -168,7 +218,13 @@ impl Db {
 
     fn init(conn: Connection) -> Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        migrate(&conn)?;
         Ok(Self { conn })
+    }
+
+    /// Schema version of the open database (`PRAGMA user_version`).
+    pub fn schema_version(&self) -> Result<i64> {
+        Ok(self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     }
 
     // ---------- settings ----------
@@ -728,6 +784,32 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migrates_and_backs_up_older_database() {
+        let dir = std::env::temp_dir().join(format!("mra-db-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("meetings.db");
+        // An MVP-era database: schema present, user_version 0, some data.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            conn.execute("INSERT INTO settings(key,value) VALUES('k','v')", []).unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("v"));
+        let backups: Vec<_> = std::fs::read_dir(dir.join("backups")).unwrap().collect();
+        assert_eq!(backups.len(), 1);
+        drop(db);
+        // Re-opening an up-to-date database makes no new backup.
+        Db::open(&path).unwrap();
+        assert_eq!(std::fs::read_dir(dir.join("backups")).unwrap().count(), 1);
+        // A database from a newer app version is refused, not damaged.
+        Connection::open(&path).unwrap().execute_batch("PRAGMA user_version = 99").unwrap();
+        assert!(Db::open(&path).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     pub fn sample_meeting(db: &Db) -> Meeting {
         let m = Meeting {

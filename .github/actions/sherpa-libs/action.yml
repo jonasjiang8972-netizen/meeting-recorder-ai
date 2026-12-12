@@ -1,0 +1,40 @@
+name: sherpa-onnx static libs
+description: >
+  Download the sherpa-onnx prebuilt static libs once and point SHERPA_ONNX_LIB_DIR
+  at them, so builds never depend on sherpa-onnx-sys's own download, which breaks
+  when rust-cache restores a partial target dir.
+inputs:
+  platform:
+    description: "archive platform: linux-x64, osx-arm64, osx-x64, win-x64-static-MT-Release (without -static-lib)"
+    required: true
+  version:
+    description: sherpa-onnx version, must match Cargo.lock
+    default: "2.0.4"
+runs:
+  using: composite
+  steps:
+    - id: name
+      shell: bash
+      run: |
+        p="${{ inputs.platform }}"
+        case "$p" in win-*) stem="sherpa-onnx-v${{ inputs.version }}-$p-lib" ;; *) stem="sherpa-onnx-v${{ inputs.version }}-$p-static-lib" ;; esac
+        echo "stem=$stem" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      id: cache
+      with:
+        path: ${{ runner.temp }}/sherpa/${{ steps.name.outputs.stem }}
+        key: sherpa-${{ steps.name.outputs.stem }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/sherpa" && cd "$RUNNER_TEMP/sherpa"
+        stem="${{ steps.name.outputs.stem }}"
+        curl -fsSL --retry 5 -o "$stem.tar.bz2" \
+          "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${{ inputs.version }}/$stem.tar.bz2"
+        tar xjf "$stem.tar.bz2" && rm "$stem.tar.bz2"
+    - shell: bash
+      run: |
+        dir="$RUNNER_TEMP/sherpa/${{ steps.name.outputs.stem }}/lib"
+        ls "$dir" | grep -q sherpa-onnx-c-api
+        echo "SHERPA_ONNX_LIB_DIR=$dir" >> "$GITHUB_ENV"

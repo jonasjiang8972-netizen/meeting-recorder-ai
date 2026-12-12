@@ -12,6 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/sherpa-libs
+        with: { platform: "${{ matrix.sherpa || 'linux-x64' }}" }
       - name: Linux deps for Tauri
         run: |
           sudo apt-get update
@@ -20,6 +22,7 @@ jobs:
         with: { version: 10 }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm, cache-dependency-path: pnpm-lock.yaml }
+      - run: node scripts/version.mjs check
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: cargo test --workspace
@@ -32,22 +35,29 @@ jobs:
         include:
           - os: macos-latest
             target: aarch64-apple-darwin
+            sherpa: osx-arm64
           - os: macos-15-intel
             target: x86_64-apple-darwin
+            sherpa: osx-x64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            sherpa: win-x64-static-MT-Release
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with: { targets: "${{ matrix.target }}" }
       - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/sherpa-libs
+        with: { platform: "${{ matrix.sherpa || 'linux-x64' }}" }
       - uses: pnpm/action-setup@v4
         with: { version: 10 }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm, cache-dependency-path: pnpm-lock.yaml }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri build --target ${{ matrix.target }}
+      # CI has no updater signing key; release.yml builds the signed updater bundles.
+      - run: pnpm tauri build --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}

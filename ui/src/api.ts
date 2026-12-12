@@ -87,6 +87,8 @@ export interface AppInfo {
   coverage_supported: number;
   data_dir: string;
   recording: { meeting_id: string; elapsed_ms: number; paused: boolean } | null;
+  version: string;
+  db_schema: number;
 }
 
 export interface Term {

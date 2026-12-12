@@ -94,3 +94,6 @@ th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--bord
 .bar > div { height: 100%; background: var(--accent); }
 pre { white-space: pre-wrap; font-size: 12px; background: var(--bg); padding: 8px; border-radius: 6px; }
 label.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+
+.error { color: #c0392b; }
+pre.changelog { white-space: pre-wrap; max-height: 160px; overflow: auto; margin: 0; padding: 8px; background: rgba(127,127,127,.08); border-radius: 6px; }
