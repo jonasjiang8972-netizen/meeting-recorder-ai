@@ -104,7 +104,7 @@ jobs:
           img="$IMAGE:sha-${GITHUB_SHA::7}"
           mkdir -p /tmp/out
           docker run --rm -v /tmp/out:/out -e MRA_DOMAIN=ci.example.com -e MRA_PASSWORD=ci "$img" setup
-          test -f /tmp/out/docker-compose.yml && test -f /tmp/out/Caddyfile && grep -q MRA_DOMAIN=ci.example.com /tmp/out/.env
+          test -f /tmp/out/docker-compose.yml && test -f /tmp/out/Caddyfile && sudo grep -q MRA_DOMAIN=ci.example.com /tmp/out/.env
           docker run -d --name s -p 8080:8080 -e MRA_ASR=cloud -e MRA_DIARIZATION=off -e MRA_PASSWORD=ci "$img"
           for i in $(seq 1 30); do curl -fsS localhost:8080/healthz && break; sleep 1; done
           curl -fsS localhost:8080/api/me | tee /dev/stderr | grep -q '"auth_required":true'
