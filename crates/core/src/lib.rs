@@ -19,3 +19,4 @@ pub mod redact;
 pub mod refine;
 pub mod storage;
 pub mod summarize;
+pub mod translate;
