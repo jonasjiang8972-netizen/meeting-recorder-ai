@@ -1,0 +1,122 @@
+//! mra-server: self-hosted web version of the AI meeting recorder.
+//!
+//! `mra-server`               run the server (config from MRA_* env vars)
+//! `mra-server model-list P`  print the model files for profile P (lite|full),
+//!                            one `url<TAB>target` per line, for download-models.sh
+
+mod api;
+mod asr;
+mod audio;
+mod config;
+mod diarize;
+mod jobs;
+mod state;
+
+use anyhow::Result;
+use config::Config;
+use mra_core::db::Db;
+use state::AppState;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+fn model_list(profile: &str, cn_mirror: bool) -> Vec<(String, String)> {
+    let c = mra_core::langpack::catalog();
+    let packs: &[&str] = if profile == "full" { &["core", "lid", "asia", "south_asia"] } else { &["core"] };
+    let mut v: Vec<(String, String)> = c.common.iter().map(|f| (c.url(&f.file, cn_mirror), f.file.clone())).collect();
+    for id in packs {
+        if let Some(p) = c.pack(id) {
+            v.push((c.url(&p.archive, cn_mirror), p.archive.clone()));
+        }
+    }
+    let base = "https://github.com/k2-fsa/sherpa-onnx/releases/download";
+    v.push((
+        format!("{base}/speaker-segmentation-models/{}.tar.bz2", diarize::SEGMENTATION_DIR),
+        format!("{}.tar.bz2", diarize::SEGMENTATION_DIR),
+    ));
+    v.push((format!("{base}/speaker-recongition-models/{}", diarize::EMBEDDING_FILE), diarize::EMBEDDING_FILE.to_string()));
+    v.push((format!("{base}/audio-tagging-models/{}.tar.bz2", diarize::TAGGER_DIR), format!("{}.tar.bz2", diarize::TAGGER_DIR)));
+    v
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("model-list") {
+        let profile = args.get(2).cloned().unwrap_or_else(|| "lite".into());
+        let cn = args.iter().any(|a| a == "--cn-mirror");
+        for (url, target) in model_list(&profile, cn) {
+            println!("{url}\t{target}");
+        }
+        return Ok(());
+    }
+
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    let cfg = Config::from_env();
+    std::fs::create_dir_all(&cfg.data_dir)?;
+    std::fs::create_dir_all(cfg.audio_dir())?;
+    let db = Db::open(&cfg.db_path())?;
+    state::init_server_tables(&db)?;
+    if cfg.password.is_empty() {
+        tracing::warn!("MRA_PASSWORD is empty: anyone who can reach this server can use it");
+    }
+    tracing::info!(profile = ?cfg.profile, asr = ?cfg.asr, threads = cfg.threads, diarization = cfg.diarization, "starting");
+
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let state = Arc::new(AppState {
+        cfg: cfg.clone(),
+        db: Arc::new(Mutex::new(db)),
+        jobs: tx,
+        progress: Mutex::new(HashMap::new()),
+        #[cfg(feature = "local-asr")]
+        asr_cache: Mutex::new(None),
+    });
+    if cfg.profile == config::Profile::Full && cfg.asr == config::AsrMode::Local {
+        // Full: load models at start so the first meeting does not wait.
+        #[cfg(feature = "local-asr")]
+        {
+            let s = state.clone();
+            tokio::task::spawn_blocking(move || {
+                match asr::local::LocalAsr::load(&s.cfg.models_dir, s.cfg.threads, &[]) {
+                    Ok(a) => {
+                        tracing::info!(packs = ?a.installed(), "ASR models loaded");
+                        *s.asr_cache.lock().unwrap() = Some(Arc::new(a));
+                    }
+                    Err(e) => tracing::error!("ASR models: {e:#}"),
+                }
+            });
+        }
+    }
+    {
+        // Own thread + runtime: the pipeline future borrows across awaits in
+        // ways that are not provably Send, and jobs run one at a time anyway.
+        let s = state.clone();
+        std::thread::Builder::new().name("jobs".into()).spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+            rt.block_on(jobs::worker(s, rx));
+        })?;
+    }
+    jobs::resume_unfinished(&state)?;
+
+    let app = api::router(state).layer(tower_http::trace::TraceLayer::new_for_http());
+    let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
+    tracing::info!("listening on http://{}", cfg.bind);
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lite_models_are_small() {
+        let v = super::model_list("lite", false);
+        assert!(v.iter().any(|x| x.1.contains("sense-voice")));
+        assert!(!v.iter().any(|x| x.1.contains("qwen3")));
+        assert_eq!(v.len(), 5);
+    }
+}

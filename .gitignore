@@ -5,3 +5,7 @@ src-tauri/gen/
 *.onnx
 *.tar.bz2
 .DS_Store
+deploy/.env
+deploy/data/
+deploy/models/
+deploy/vendor/*.tar.bz2

@@ -1,0 +1,26 @@
+# Self-hosted web version (mra-server). Multi-arch: linux/amd64, linux/arm64.
+#   docker compose -f deploy/docker-compose.yml up -d
+# Building needs ~3 GB RAM; on a 1 vCPU / 2 GB VPS use the prebuilt image
+# (see deploy/README.md) or add swap first.
+
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY resources ./resources
+# Optional: put sherpa-onnx-v*-linux-*-static-lib.tar.bz2 in deploy/vendor/
+# to build without reaching GitHub.
+COPY deploy/vendor /vendor
+RUN if ls /vendor/*.tar.bz2 >/dev/null 2>&1; then export SHERPA_ONNX_ARCHIVE_DIR=/vendor; fi; \
+    cargo build --release -p mra-server && strip target/release/mra-server
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl bzip2 tini \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/target/release/mra-server /usr/local/bin/mra-server
+COPY deploy/entrypoint.sh deploy/download-models.sh /usr/local/bin/
+ENV MRA_BIND=0.0.0.0:8080 MRA_DATA_DIR=/data MRA_MODELS_DIR=/models MRA_PROFILE=lite MRA_ASR=local
+VOLUME ["/data", "/models"]
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=3s CMD curl -fsS http://127.0.0.1:8080/healthz || exit 1
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]
