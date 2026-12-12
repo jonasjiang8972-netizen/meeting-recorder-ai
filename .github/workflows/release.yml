@@ -4,9 +4,11 @@ name: Release
 # (Apple Silicon + Intel) and Windows and publish them, with updater files, as
 # a GitHub Release of this (public) repo. Every version is kept there.
 #
-# Repository secret TAURI_SIGNING_PRIVATE_KEY (the updater signing key, whose
-# public key is in tauri.conf.json) enables in-app updates; without it only
-# the installers are published.
+# Repository secrets TAURI_SIGNING_PRIVATE_KEY_K<n> hold the updater signing keys
+# by generation (src-tauri/updater-keys.json, scripts/updater-keys.mjs). The
+# release is signed with k<sign_with> and publishes latest-k<sign_with>.json;
+# manifests of older generations are carried forward so old installs still
+# find their bridge release.
 
 on:
   push:
@@ -27,12 +29,21 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      sign_gen: ${{ steps.v.outputs.sign_gen }}
       release_id: ${{ steps.rel.outputs.id }}
     steps:
       - uses: actions/checkout@v4
       - id: v
         name: Check tag, app version and changelog agree
-        run: echo "version=$(node scripts/version.mjs check '${{ github.ref_name }}')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(node scripts/version.mjs check '${{ github.ref_name }}')" >> "$GITHUB_OUTPUT"
+          node scripts/updater-keys.mjs check --release
+          echo "sign_gen=$(node scripts/updater-keys.mjs sign-gen)" >> "$GITHUB_OUTPUT"
+      - name: Signing key for this generation exists
+        env:
+          KEY: ${{ secrets[format('TAURI_SIGNING_PRIVATE_KEY_K{0}', steps.v.outputs.sign_gen)] }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::secret TAURI_SIGNING_PRIVATE_KEY_K${{ steps.v.outputs.sign_gen }} is missing"; exit 1; }
       - id: rel
         name: Create draft release
         env:
@@ -87,15 +98,14 @@ jobs:
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets[format('TAURI_SIGNING_PRIVATE_KEY_K{0}', needs.prepare.outputs.sign_gen)] }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           owner: ${{ steps.dest.outputs.owner }}
           repo: ${{ steps.dest.outputs.repo }}
           releaseId: ${{ needs.prepare.outputs.release_id }}
-          # Without the signing key the installers still ship; only in-app update files are skipped.
-          args: --target ${{ matrix.target }} ${{ secrets.TAURI_SIGNING_PRIVATE_KEY == '' && '--config ''{"bundle":{"createUpdaterArtifacts":false}}''' || '' }}
-          # latest.json is written once, after all builds, by the publish job.
+          args: --target ${{ matrix.target }}
+          # latest-k<gen>.json is written once, after all builds, by the publish job.
           includeUpdaterJson: false
 
   publish:
@@ -103,20 +113,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Write latest.json and publish the release
+      - name: Write latest-k<gen>.json and publish the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
         run: |
           set -euo pipefail
-          if gh api "repos/$RELEASE_REPO/releases/$RELEASE_ID" --jq '.assets[].name' | grep -q '\.sig$'; then
-            node scripts/latest-json.mjs "$RELEASE_REPO" "$RELEASE_ID" "$VERSION" > latest.json
-            cat latest.json
-            gh release upload "v$VERSION" latest.json --repo "$RELEASE_REPO" --clobber
-          else
-            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: installers published, in-app update files skipped."
-          fi
+          SIGN_GEN="${{ needs.prepare.outputs.sign_gen }}"
+          mkdir -p manifests
+          node scripts/latest-json.mjs "$RELEASE_REPO" "$RELEASE_ID" "$VERSION" > "manifests/latest-k$SIGN_GEN.json"
+          # Carry older generations' manifests forward: releases/latest/download only
+          # serves the newest release, and old installs must still find their bridge.
+          gh release download --repo "$RELEASE_REPO" --pattern 'latest-k*.json' --dir prev 2>/dev/null || true
+          for f in prev/latest-k*.json; do
+            [ -e "$f" ] || continue
+            [ -e "manifests/$(basename "$f")" ] || cp "$f" manifests/
+          done
+          ls manifests
+          gh release upload "v$VERSION" manifests/*.json --repo "$RELEASE_REPO" --clobber
           gh api -X PATCH "repos/$RELEASE_REPO/releases/$RELEASE_ID" -F draft=false -F make_latest=true >/dev/null
           echo "Published https://github.com/$RELEASE_REPO/releases/tag/v$VERSION"
 

@@ -7,4 +7,5 @@
 - Feed Silero VAD exactly 512 samples per `accept_waveform` call; larger buffers clip speech starts.
 - `cargo test --workspace` runs everything that does not need audio hardware or models. `--example asr_smoke` runs real models.
 - Versions: one version in Cargo.toml `[workspace.package]`, tauri.conf.json and package.json; change it only with `node scripts/version.mjs set X.Y.Z`. Releases go out by pushing tag vX.Y.Z (docs/RELEASING.md); never re-publish an existing version.
+- Updater keys: generations in src-tauri/updater-keys.json, managed only with scripts/updater-keys.mjs (rotation needs a bridge release; see docs/RELEASING.md).
 - Schema changes: bump `SCHEMA_VERSION` and append to `MIGRATIONS` in crates/core/src/db.rs; never edit a shipped migration step.

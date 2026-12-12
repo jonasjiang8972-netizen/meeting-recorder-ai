@@ -1,0 +1,8 @@
+{
+  "_doc": "Updater signing keys by generation. See docs/RELEASING.md (密钥轮换). trusted: the key this build verifies updates with. sign_with: the key this release is signed with (differs from trusted only in a bridge release).",
+  "trusted": 1,
+  "sign_with": 1,
+  "keys": {
+    "1": ""
+  }
+}
