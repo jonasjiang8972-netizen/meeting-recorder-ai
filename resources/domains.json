@@ -1,0 +1,62 @@
+{
+  "note": "Seed glossary only. Product PRD F-20 requires >= 300 zh and >= 300 ja terms per domain, each with a source URL; this file holds the first entries so the pipeline works end to end. Terms are public terminology; aliases are typical speech-recognition errors.",
+  "domains": [
+    {
+      "id": "it_pm",
+      "name_zh": "IT 项目管理",
+      "name_ja": "IT プロジェクト管理",
+      "terms": [
+        { "term": "Kubernetes", "aliases": ["酷伯内踢斯", "库伯内特斯", "k8s", "クバネティス"], "lang": "", "source_url": "https://en.wikipedia.org/wiki/Kubernetes" },
+        { "term": "DevOps", "aliases": ["dev ops", "德沃普斯"], "lang": "", "source_url": "https://en.wikipedia.org/wiki/DevOps" },
+        { "term": "Scrum", "aliases": ["斯克拉姆", "スクラム開発"], "lang": "", "source_url": "https://en.wikipedia.org/wiki/Scrum_(software_development)" },
+        { "term": "敏捷开发", "aliases": ["敏捷开法", "名节开发"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/敏捷软件开发" },
+        { "term": "持续集成", "aliases": ["持续继承", "持续及成"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/持續整合" },
+        { "term": "甘特图", "aliases": ["干特图", "甘特吐"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/甘特图" },
+        { "term": "工作分解结构", "aliases": ["工作分接结构"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/工作分解结构" },
+        { "term": "服务等级协议", "aliases": ["服务登记协议", "服务等级协意"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/服务级别协议" },
+        { "term": "概念验证", "aliases": ["概念演证"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/概念验证" },
+        { "term": "微服务", "aliases": ["微服物", "危服务"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/微服務" },
+        { "term": "アジャイルソフトウェア開発", "aliases": ["アジャイル開発"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/アジャイルソフトウェア開発" },
+        { "term": "継続的インテグレーション", "aliases": ["継続的インテグレイション"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/継続的インテグレーション" },
+        { "term": "ガントチャート", "aliases": ["ガントチャード", "ガンチャート"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/ガントチャート" },
+        { "term": "ワーク・ブレークダウン・ストラクチャー", "aliases": ["WBS", "ダブリュービーエス"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/ワーク・ブレークダウン・ストラクチャー" },
+        { "term": "サービスレベルアグリーメント", "aliases": ["SLA", "エスエルエー"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/サービスレベルアグリーメント" },
+        { "term": "要件定義", "aliases": ["要件提議", "用件定義"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/要求分析" }
+      ]
+    },
+    {
+      "id": "fin_xb",
+      "name_zh": "跨境金融",
+      "name_ja": "クロスボーダー金融",
+      "terms": [
+        { "term": "SWIFT", "aliases": ["斯威夫特", "スイフト"], "lang": "", "source_url": "https://en.wikipedia.org/wiki/SWIFT" },
+        { "term": "反洗钱", "aliases": ["反洗前", "返洗钱"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/反洗钱" },
+        { "term": "了解你的客户", "aliases": ["KYC", "开万赛"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/认识你的客户" },
+        { "term": "信用证", "aliases": ["信用正", "信用症"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/信用状" },
+        { "term": "外汇", "aliases": ["外会"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/外汇" },
+        { "term": "跨境支付", "aliases": ["跨境之付", "夸境支付"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/跨境支付" },
+        { "term": "マネー・ロンダリング", "aliases": ["マネロン", "マネーロンダリング"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/資金洗浄" },
+        { "term": "信用状", "aliases": ["L/C", "エルシー"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/信用状" },
+        { "term": "外国為替", "aliases": ["外為", "がいため"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/外国為替" },
+        { "term": "本人確認", "aliases": ["KYC", "ケーワイシー"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/本人確認" }
+      ]
+    },
+    {
+      "id": "med_clin",
+      "name_zh": "医疗临床",
+      "name_ja": "医療・臨床",
+      "terms": [
+        { "term": "随机对照试验", "aliases": ["随机对照实验", "随机对照是验"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/隨機對照試驗" },
+        { "term": "临床试验", "aliases": ["临床实验", "临床是验"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/临床试验" },
+        { "term": "安慰剂", "aliases": ["安慰机", "安位剂"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/安慰剂" },
+        { "term": "药物不良反应", "aliases": ["药物不量反应"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/药物不良反应" },
+        { "term": "知情同意", "aliases": ["知情同义", "知请同意"], "lang": "zh", "source_url": "https://zh.wikipedia.org/wiki/知情同意" },
+        { "term": "ランダム化比較試験", "aliases": ["RCT", "ランダム化比較実験"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/ランダム化比較試験" },
+        { "term": "治験", "aliases": ["ちけん"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/治験" },
+        { "term": "プラセボ", "aliases": ["プラシーボ", "偽薬"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/プラセボ" },
+        { "term": "インフォームド・コンセント", "aliases": ["インフォームドコンセント"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/インフォームド・コンセント" },
+        { "term": "有害事象", "aliases": ["有害じしょう"], "lang": "ja", "source_url": "https://ja.wikipedia.org/wiki/有害事象" }
+      ]
+    }
+  ]
+}

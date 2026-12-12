@@ -1,0 +1,22 @@
+[
+  {
+    "id": "tech_review",
+    "name": { "zh": "技术评审", "ja": "技術レビュー", "en": "Technical review" },
+    "hint": "Meeting type: technical review. Focus on design decisions and their rationale, rejected alternatives, technical risks, and follow-up actions with owners and dates."
+  },
+  {
+    "id": "requirements",
+    "name": { "zh": "需求沟通", "ja": "要件ヒアリング", "en": "Requirements call" },
+    "hint": "Meeting type: requirements discussion with a customer. Focus on confirmed requirements, scope changes, constraints (budget, schedule, compliance), open questions to clarify with the customer, and commitments made by either side."
+  },
+  {
+    "id": "weekly",
+    "name": { "zh": "周会", "ja": "定例会", "en": "Weekly sync" },
+    "hint": "Meeting type: weekly status meeting. Focus on progress per workstream, blockers, decisions, and action items with owners and due dates."
+  },
+  {
+    "id": "interview",
+    "name": { "zh": "访谈", "ja": "インタビュー", "en": "Interview" },
+    "hint": "Meeting type: expert or user interview. Focus on the interviewee's key statements, facts and figures mentioned, opinions vs. facts, and follow-up questions."
+  }
+]

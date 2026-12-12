@@ -111,8 +111,9 @@ pub async fn run_refine(
     let done = std::sync::atomic::AtomicUsize::new(0);
     let redactor = Mutex::new(Redactor::new());
 
-    let results = stream::iter(chunks.iter())
-        .map(|chunk| {
+    let results = stream::iter(0..chunks.len())
+        .map(|i| {
+            let chunk = &chunks[i];
             let by_line = &by_line;
             let redactor = &redactor;
             let done = &done;
@@ -251,8 +252,9 @@ pub async fn run_summarize(
     let redactor = Mutex::new(Redactor::new());
     let done = std::sync::atomic::AtomicUsize::new(0);
 
-    let results = stream::iter(chunks.iter())
-        .map(|chunk| {
+    let results = stream::iter(0..chunks.len())
+        .map(|i| {
+            let chunk = &chunks[i];
             let redactor = &redactor;
             let validator = &validator;
             let done = &done;
