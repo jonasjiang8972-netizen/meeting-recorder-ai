@@ -1,7 +1,7 @@
 # 更新日志 / Changelog
 
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)：`主版本.次版本.修订号`。每个版本的 macOS / Windows 安装包都永久保留在
-[meeting-recorder-ai-releases](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai-releases/releases)。
+[Releases](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/releases)。
 应用内更新只替换程序本身，会议、录音、词库、设置都保存在用户数据目录，不受影响；数据库结构升级前会自动备份到 `backups/`。
 
 ## [0.1.0] - 2026-12-12

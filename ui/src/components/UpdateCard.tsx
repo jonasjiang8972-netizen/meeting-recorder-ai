@@ -6,7 +6,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, AppInfo } from "../api";
 import { useT } from "../i18n";
 
-export const RELEASES_URL = "https://github.com/jonasjiang8972-netizen/meeting-recorder-ai-releases/releases";
+export const RELEASES_URL = "https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/releases";
 
 type Phase =
   | { k: "idle" }

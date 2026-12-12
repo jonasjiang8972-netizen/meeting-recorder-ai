@@ -2,26 +2,25 @@ name: Release
 
 # Push a tag vX.Y.Z (matching the app version) to build installers for macOS
 # (Apple Silicon + Intel) and Windows and publish them, with updater files, as
-# a GitHub Release in the public releases repo. Every version is kept there.
+# a GitHub Release of this (public) repo. Every version is kept there.
 #
-# Needs repository secrets:
-#   RELEASE_TOKEN               fine-grained token, Contents read/write on the releases repo only
-#   TAURI_SIGNING_PRIVATE_KEY   updater signing key (its public key is in tauri.conf.json)
-# Optional repository variable RELEASE_REPO (default: <owner>/meeting-recorder-ai-releases).
+# Repository secret TAURI_SIGNING_PRIVATE_KEY (the updater signing key, whose
+# public key is in tauri.conf.json) enables in-app updates; without it only
+# the installers are published.
 
 on:
   push:
     tags: ["v*.*.*"]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 env:
-  RELEASE_REPO: ${{ vars.RELEASE_REPO || format('{0}/meeting-recorder-ai-releases', github.repository_owner) }}
+  RELEASE_REPO: ${{ github.repository }}
 
 jobs:
   prepare:
@@ -37,23 +36,17 @@ jobs:
       - id: rel
         name: Create draft release
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.v.outputs.version }}
         run: |
           set -euo pipefail
-          # A release needs at least one commit in the releases repo.
-          if ! gh api "repos/$RELEASE_REPO/commits?per_page=1" >/dev/null 2>&1; then
-            printf '# Meeting Recorder AI 安装包\n\n每个版本的 macOS / Windows 安装包见 Releases。\n' > /tmp/README.md
-            gh api -X PUT "repos/$RELEASE_REPO/contents/README.md" \
-              -f message="Initialize releases repo" -f content="$(base64 -w0 /tmp/README.md)" >/dev/null
-          fi
           if gh api "repos/$RELEASE_REPO/releases/tags/v$VERSION" >/dev/null 2>&1; then
             echo "v$VERSION is already published in $RELEASE_REPO; versions are never overwritten. Bump the version." >&2
             exit 1
           fi
           node scripts/changelog-section.mjs "$VERSION" > /tmp/notes.md
           id=$(gh api "repos/$RELEASE_REPO/releases" \
-            -f tag_name="v$VERSION" -f name="v$VERSION" -F draft=true \
+            -f tag_name="v$VERSION" -f target_commitish="$GITHUB_SHA" -f name="v$VERSION" -F draft=true \
             -F body=@/tmp/notes.md --jq .id)
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
@@ -93,14 +86,15 @@ jobs:
           echo "repo=${RELEASE_REPO##*/}" >> "$GITHUB_OUTPUT"
       - uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           owner: ${{ steps.dest.outputs.owner }}
           repo: ${{ steps.dest.outputs.repo }}
           releaseId: ${{ needs.prepare.outputs.release_id }}
-          args: --target ${{ matrix.target }}
+          # Without the signing key the installers still ship; only in-app update files are skipped.
+          args: --target ${{ matrix.target }} ${{ secrets.TAURI_SIGNING_PRIVATE_KEY == '' && '--config ''{"bundle":{"createUpdaterArtifacts":false}}''' || '' }}
           # latest.json is written once, after all builds, by the publish job.
           includeUpdaterJson: false
 
@@ -111,14 +105,18 @@ jobs:
       - uses: actions/checkout@v4
       - name: Write latest.json and publish the release
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
         run: |
           set -euo pipefail
-          node scripts/latest-json.mjs "$RELEASE_REPO" "$RELEASE_ID" "$VERSION" > latest.json
-          cat latest.json
-          gh release upload "v$VERSION" latest.json --repo "$RELEASE_REPO" --clobber
+          if gh api "repos/$RELEASE_REPO/releases/$RELEASE_ID" --jq '.assets[].name' | grep -q '\.sig$'; then
+            node scripts/latest-json.mjs "$RELEASE_REPO" "$RELEASE_ID" "$VERSION" > latest.json
+            cat latest.json
+            gh release upload "v$VERSION" latest.json --repo "$RELEASE_REPO" --clobber
+          else
+            echo "::warning::No TAURI_SIGNING_PRIVATE_KEY secret: installers published, in-app update files skipped."
+          fi
           gh api -X PATCH "repos/$RELEASE_REPO/releases/$RELEASE_ID" -F draft=false -F make_latest=true >/dev/null
           echo "Published https://github.com/$RELEASE_REPO/releases/tag/v$VERSION"
 
@@ -129,5 +127,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - env:
-          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh api -X DELETE "repos/$RELEASE_REPO/releases/${{ needs.prepare.outputs.release_id }}" || true

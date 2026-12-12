@@ -37,7 +37,7 @@ cargo run --release -p meeting-recorder-ai --example asr_smoke -- <models_dir> a
 
 ## 安装与更新
 
-下载安装包：[全部版本](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai-releases/releases)（macOS 14.2+ 的 `.dmg`，Windows 的 `-setup.exe` 或 `.msi`）。
+下载安装包：[全部版本](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/releases)（macOS 14.2+ 的 `.dmg`，Windows 的 `-setup.exe` 或 `.msi`）。
 每个版本都保留，可随时装回旧版本。应用内“设置 → 版本与更新”可检查并安装新版本，会议和设置不受影响。
 发布流程见 [docs/RELEASING.md](docs/RELEASING.md)，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
