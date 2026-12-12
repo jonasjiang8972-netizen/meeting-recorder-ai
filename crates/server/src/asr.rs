@@ -200,8 +200,8 @@ pub mod local {
     }
 
     impl LocalAsr {
-        pub fn load(models_dir: &Path) -> Result<Self> {
-            let hub = AsrHub::new(models_dir.to_path_buf(), mra_core::langpack::catalog());
+        pub fn load(models_dir: &Path, threads: i32) -> Result<Self> {
+            let hub = AsrHub::new(models_dir.to_path_buf(), mra_core::langpack::catalog()).with_threads(threads);
             if !hub.ready() {
                 bail!("core language pack or silero_vad.onnx missing in {}: run deploy/download-models.sh", models_dir.display());
             }

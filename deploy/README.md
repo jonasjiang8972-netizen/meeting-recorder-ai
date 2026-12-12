@@ -86,7 +86,7 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 | `MRA_DIARIZATION` | `on` | 说话人分离与男女声标注 |
 | `MRA_UI_LANG` | `zh` | 界面、说话人标签和纪要的语言：`zh` / `ja` / `en` |
 | `MRA_MAX_MINUTES` | lite 120 / full 480 | 单场录音上限 |
-| `MRA_THREADS` | lite 1 / full 核数（最多 8） | 说话人分离用的线程数 |
+| `MRA_THREADS` | lite 1 / full 核数（最多 8） | 转写和说话人分离用的线程数 |
 | `MRA_KEEP_AUDIO` | `off` | 转写后是否保留音频 |
 
 ## 接口

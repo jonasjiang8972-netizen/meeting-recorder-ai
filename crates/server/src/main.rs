@@ -78,7 +78,7 @@ async fn main() -> Result<()> {
         {
             let s = state.clone();
             tokio::task::spawn_blocking(move || {
-                match asr::local::LocalAsr::load(&s.cfg.models_dir) {
+                match asr::local::LocalAsr::load(&s.cfg.models_dir, s.cfg.threads) {
                     Ok(a) => {
                         tracing::info!(packs = ?a.installed(), "ASR models loaded");
                         *s.asr_cache.lock().unwrap() = Some(Arc::new(a));

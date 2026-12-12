@@ -75,7 +75,7 @@ fn local_asr(state: &Shared) -> Result<Arc<asr::local::LocalAsr>> {
     }
     // Lite only downloads the core pack (Qwen3-ASR alone would need ~1.5 GB),
     // so routing stays on SenseVoice there.
-    let a = Arc::new(asr::local::LocalAsr::load(&state.cfg.models_dir)?);
+    let a = Arc::new(asr::local::LocalAsr::load(&state.cfg.models_dir, state.cfg.threads)?);
     *state.asr_cache.lock().unwrap() = Some(a.clone());
     Ok(a)
 }
