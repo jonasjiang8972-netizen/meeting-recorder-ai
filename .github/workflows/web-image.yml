@@ -1,0 +1,101 @@
+name: Web image
+
+# Builds the self-hosted web server image (crates/server) and publishes it to
+# ghcr.io/<owner>/<repo>/mra-server so a VPS can deploy without compiling.
+# Tags: latest (default web branch), sha-<short>, and v* git tags.
+
+on:
+  push:
+    branches: [claude/project-thread-oxvggi, main]
+    tags: ["web-v*"]
+    paths:
+      - "crates/**"
+      - "resources/**"
+      - "deploy/**"
+      - "Dockerfile"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/web-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  # GHCR names must be lowercase.
+  IMAGE: ghcr.io/${{ github.repository }}/mra-server
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-24.04
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # arm64 is a bonus: if the arm runner is unavailable the amd64 image still ships.
+    continue-on-error: ${{ matrix.platform == 'linux/arm64' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lowercase image name
+        run: echo "IMAGE=${IMAGE,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.platform }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+      - name: Export digest
+        run: |
+          mkdir -p /tmp/digests
+          d="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${d#sha256:}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.runner }}
+          path: /tmp/digests/*
+          retention-days: 1
+
+  merge:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Lowercase image name
+        run: echo "IMAGE=${IMAGE,,}" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create manifest
+        run: |
+          ls /tmp/digests | grep . >/dev/null || { echo "no image built"; exit 1; }
+          short="${GITHUB_SHA::7}"
+          tags="-t $IMAGE:sha-$short"
+          case "$GITHUB_REF" in
+            refs/tags/web-v*) tags="$tags -t $IMAGE:${GITHUB_REF#refs/tags/web-} -t $IMAGE:latest" ;;
+            refs/heads/claude/project-thread-oxvggi) tags="$tags -t $IMAGE:latest" ;;
+            refs/heads/main) tags="$tags -t $IMAGE:main" ;;
+          esac
+          docker buildx imagetools create $tags $(for d in /tmp/digests/*; do printf '%s@sha256:%s ' "$IMAGE" "$(basename "$d")"; done)
+          docker buildx imagetools inspect "$IMAGE:sha-$short"

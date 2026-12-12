@@ -19,7 +19,30 @@
 - 说话人分离用 pyannote 分段 + 3D-Speaker 声纹 + 聚类；男/女声用 10 MB 的声音事件模型判断，不确定时不标。
 - 测试环境：4 核云主机上用 `taskset` 绑在 1 个核上跑 release 构建，测试音频是 4 人中文对话循环拼成的 30 分钟 webm。真实会议的说话人更多、噪声更大时会慢一些。
 
-## 部署（Docker Compose）
+## 直接部署（推荐，不用在服务器上编译）
+
+GitHub Actions 会把每次提交编译成镜像，发布到 `ghcr.io/jonasjiang8972-netizen/meeting-recorder-ai/mra-server`（amd64 和 arm64）。在一台全新的 Linux VPS 上用 root 执行两行：
+
+```bash
+curl -fsSL https://get.docker.com | sh
+docker run --rm -it -v /opt/meeting-recorder:/out ghcr.io/jonasjiang8972-netizen/meeting-recorder-ai/mra-server setup && cd /opt/meeting-recorder && docker compose up -d
+```
+
+`setup` 会问几个问题，直接回车就用默认值：
+
+- 域名：没有域名就用默认的 `<服务器IP>.sslip.io`，它会解析到你的服务器，Caddy 照样能申请 HTTPS 证书（sslip.io 是第三方免费服务，正式使用建议换成自己的域名）。
+- 配置：`lite`（1 核 2 GB）或 `full`（4 核 8 GB）。
+- 界面语言、是否用国内镜像下载模型、登录密码（默认随机生成，最后会打印出来）。
+
+首次启动会下载模型（lite 约 290 MB），然后打开 `https://你的域名` 登录。记得在云服务商的安全组里放行 80 和 443 端口。
+
+已经克隆了仓库的话，也可以用 `sh deploy/install.sh`：它会顺便装 Docker、给 2 GB 内存的机器加 2 GB swap，再做上面同样的事。
+
+升级：`cd /opt/meeting-recorder && docker compose pull && docker compose up -d`。
+
+国内服务器：先 `export MRA_MODEL_MIRROR=cn`，`install.sh` 会用阿里云镜像装 Docker，模型从 ModelScope 下载。拉取 ghcr.io 慢的话需要给 Docker 配置镜像加速或代理。
+
+## 自己构建（Docker Compose）
 
 前提：一台有公网 IP 的 Linux VPS，一个指向它的域名（A 记录）。**浏览器只允许在 HTTPS 下录音**，所以要域名；只上传文件的话可以先不配域名。
 

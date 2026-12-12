@@ -18,7 +18,8 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl bzip2 tini \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/mra-server /usr/local/bin/mra-server
-COPY deploy/entrypoint.sh deploy/download-models.sh /usr/local/bin/
+COPY deploy/entrypoint.sh deploy/download-models.sh deploy/setup.sh /usr/local/bin/
+COPY deploy/Caddyfile /usr/local/share/mra/Caddyfile
 ENV MRA_BIND=0.0.0.0:8080 MRA_DATA_DIR=/data MRA_MODELS_DIR=/models MRA_PROFILE=lite MRA_ASR=local
 VOLUME ["/data", "/models"]
 EXPOSE 8080
