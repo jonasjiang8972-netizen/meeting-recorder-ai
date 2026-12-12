@@ -37,6 +37,9 @@ pub struct AppInfo {
     coverage_supported: f64,
     data_dir: String,
     recording: Option<RecordingStatus>,
+    /// Installed app version (the single version in Cargo.toml / tauri.conf.json).
+    version: String,
+    db_schema: i64,
 }
 
 fn macos_ok(v: &str) -> bool {
@@ -49,7 +52,7 @@ fn macos_ok(v: &str) -> bool {
 }
 
 #[tauri::command]
-pub fn app_info(state: State<AppState>) -> AppInfo {
+pub fn app_info(app: tauri::AppHandle, state: State<AppState>) -> AppInfo {
     let os_version = sysinfo::System::os_version().unwrap_or_default();
     let platform = std::env::consts::OS.to_string();
     let os_supported = match platform.as_str() {
@@ -69,6 +72,8 @@ pub fn app_info(state: State<AppState>) -> AppInfo {
         coverage_supported: cs,
         data_dir: state.data_dir.to_string_lossy().into_owned(),
         recording: recording_status(state.clone()),
+        version: app.package_info().version.to_string(),
+        db_schema: state.db.lock().unwrap().schema_version().unwrap_or(0),
     }
 }
 

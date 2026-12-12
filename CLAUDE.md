@@ -5,3 +5,5 @@
 - sherpa-onnx: official crate 2.0.4, `default-features = false, features = ["static"]`. Behind a proxy that breaks the build script's TLS, pre-download the static-lib archive and set `SHERPA_ONNX_ARCHIVE_DIR`.
 - Feed Silero VAD exactly 512 samples per `accept_waveform` call; larger buffers clip speech starts.
 - `cargo test --workspace` runs everything that does not need audio hardware or models. `--example asr_smoke` runs real models.
+- Versions: one version in Cargo.toml `[workspace.package]`, tauri.conf.json and package.json; change it only with `node scripts/version.mjs set X.Y.Z`. Releases go out by pushing tag vX.Y.Z (docs/RELEASING.md); never re-publish an existing version.
+- Schema changes: bump `SCHEMA_VERSION` and append to `MIGRATIONS` in crates/core/src/db.rs; never edit a shipped migration step.

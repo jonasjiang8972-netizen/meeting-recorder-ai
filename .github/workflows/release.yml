@@ -1,0 +1,128 @@
+name: Release
+
+# Push a tag vX.Y.Z (matching the app version) to build installers for macOS
+# (Apple Silicon + Intel) and Windows and publish them, with updater files, as
+# a GitHub Release in the public releases repo. Every version is kept there.
+#
+# Needs repository secrets:
+#   RELEASE_TOKEN               fine-grained token, Contents read/write on the releases repo only
+#   TAURI_SIGNING_PRIVATE_KEY   updater signing key (its public key is in tauri.conf.json)
+# Optional repository variable RELEASE_REPO (default: <owner>/meeting-recorder-ai-releases).
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_REPO: ${{ vars.RELEASE_REPO || format('{0}/meeting-recorder-ai-releases', github.repository_owner) }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release_id: ${{ steps.rel.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        name: Check tag, app version and changelog agree
+        run: echo "version=$(node scripts/version.mjs check '${{ github.ref_name }}')" >> "$GITHUB_OUTPUT"
+      - id: rel
+        name: Create draft release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          # A release needs at least one commit in the releases repo.
+          if ! gh api "repos/$RELEASE_REPO/commits?per_page=1" >/dev/null 2>&1; then
+            printf '# Meeting Recorder AI 安装包\n\n每个版本的 macOS / Windows 安装包见 Releases。\n' > /tmp/README.md
+            gh api -X PUT "repos/$RELEASE_REPO/contents/README.md" \
+              -f message="Initialize releases repo" -f content="$(base64 -w0 /tmp/README.md)" >/dev/null
+          fi
+          if gh api "repos/$RELEASE_REPO/releases/tags/v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION is already published in $RELEASE_REPO; versions are never overwritten. Bump the version." >&2
+            exit 1
+          fi
+          node scripts/changelog-section.mjs "$VERSION" > /tmp/notes.md
+          id=$(gh api "repos/$RELEASE_REPO/releases" \
+            -f tag_name="v$VERSION" -f name="v$VERSION" -F draft=true \
+            -F body=@/tmp/notes.md --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: "${{ matrix.target }}" }
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with: { version: 10 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: pnpm, cache-dependency-path: pnpm-lock.yaml }
+      - run: pnpm install --frozen-lockfile
+      - name: Owner and repo of the releases repo
+        id: dest
+        shell: bash
+        run: |
+          echo "owner=${RELEASE_REPO%%/*}" >> "$GITHUB_OUTPUT"
+          echo "repo=${RELEASE_REPO##*/}" >> "$GITHUB_OUTPUT"
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        with:
+          owner: ${{ steps.dest.outputs.owner }}
+          repo: ${{ steps.dest.outputs.repo }}
+          releaseId: ${{ needs.prepare.outputs.release_id }}
+          args: --target ${{ matrix.target }}
+          # latest.json is written once, after all builds, by the publish job.
+          includeUpdaterJson: false
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write latest.json and publish the release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          node scripts/latest-json.mjs "$RELEASE_REPO" "$RELEASE_ID" "$VERSION" > latest.json
+          cat latest.json
+          gh release upload "v$VERSION" latest.json --repo "$RELEASE_REPO" --clobber
+          gh api -X PATCH "repos/$RELEASE_REPO/releases/$RELEASE_ID" -F draft=false -F make_latest=true >/dev/null
+          echo "Published https://github.com/$RELEASE_REPO/releases/tag/v$VERSION"
+
+  cleanup:
+    # A failed build must not leave a half-filled draft behind.
+    needs: [prepare, build, publish]
+    if: failure() && needs.prepare.outputs.release_id != ''
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+        run: gh api -X DELETE "repos/$RELEASE_REPO/releases/${{ needs.prepare.outputs.release_id }}" || true

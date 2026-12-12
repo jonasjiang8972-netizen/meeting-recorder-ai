@@ -20,6 +20,7 @@ jobs:
         with: { version: 10 }
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm, cache-dependency-path: pnpm-lock.yaml }
+      - run: node scripts/version.mjs check
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: cargo test --workspace
@@ -47,7 +48,9 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm, cache-dependency-path: pnpm-lock.yaml }
       - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri build --target ${{ matrix.target }}
+      # CI has no updater signing key; release.yml builds the signed updater bundles.
+      - run: pnpm tauri build --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}

@@ -2,6 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import { api, AppInfo, Pack, ProviderConfig } from "../api";
 import { Lang, LangContext, useT } from "../i18n";
 import { pct, useDownloads } from "../components/useDownloads";
+import UpdateCard from "../components/UpdateCard";
 
 // Where to get a key and read each provider's data policy (F-30, PRD 7).
 const LINKS: Record<string, { key: string; policy: string }> = {
@@ -71,6 +72,8 @@ export default function SettingsPage({ info, onInfoChange }: { info: AppInfo | n
           </span>
         )}
       </div>
+
+      <UpdateCard info={info} />
 
       <div className="card col">
         <h3>{t("privacy")}</h3>
