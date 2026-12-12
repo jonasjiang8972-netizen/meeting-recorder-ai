@@ -3,6 +3,7 @@
 - Product and architecture specs: the PRD doc (tabs 方案评审 / 产品 PRD / 架构 PRD). MVP status and gaps: docs/STATUS.md.
 - `crates/core` (mra-core) is also consumed by the self-hosted web version (crates/server on another branch). Keep the public APIs of db, pipeline, model, llm and export stable; add rather than change.
 - sherpa-onnx: official crate 2.0.4, `default-features = false, features = ["static"]`. Behind a proxy that breaks the build script's TLS, pre-download the static-lib archive and set `SHERPA_ONNX_ARCHIVE_DIR`.
+- CI/release fetch the sherpa-onnx static libs in .github/actions/sherpa-libs and set `SHERPA_ONNX_LIB_DIR` (the crate's own download breaks with a partial rust-cache restore); bump its version input with the crate.
 - Feed Silero VAD exactly 512 samples per `accept_waveform` call; larger buffers clip speech starts.
 - `cargo test --workspace` runs everything that does not need audio hardware or models. `--example asr_smoke` runs real models.
 - Versions: one version in Cargo.toml `[workspace.package]`, tauri.conf.json and package.json; change it only with `node scripts/version.mjs set X.Y.Z`. Releases go out by pushing tag vX.Y.Z (docs/RELEASING.md); never re-publish an existing version.
