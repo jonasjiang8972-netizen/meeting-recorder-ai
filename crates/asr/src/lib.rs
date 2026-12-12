@@ -52,6 +52,13 @@ impl AsrHub {
         }
     }
 
+    /// Overrides the ONNX threads per recognizer (default: (cores-1)/2, min 1).
+    /// Call before the first transcription; loaded recognizers keep their setting.
+    pub fn with_threads(mut self, n: i32) -> Self {
+        self.threads = n.max(1);
+        self
+    }
+
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
     }
