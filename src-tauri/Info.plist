@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>录制你在会议中的发言，用于本地转写和生成纪要。/ 会議でのあなたの発言を録音し、ローカルで文字起こしと議事録作成に使います。/ Records your side of the meeting for local transcription and minutes.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>录制会议软件播放的对方声音，用于本地转写；不录屏幕。/ 会議アプリから流れる相手の音声を録音し、ローカルで文字起こしします。画面は録画しません。/ Captures the other participants' audio played by your meeting app for local transcription. The screen is never recorded.</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>14.2</string>
+</dict>
+</plist>

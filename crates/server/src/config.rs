@@ -31,6 +31,9 @@ pub struct Config {
     pub asr: AsrMode,
     pub threads: i32,
     pub diarization: bool,
+    /// pyannote sliding-window shift (fraction of the 10 s window). Larger is
+    /// faster and slightly coarser at speaker turns.
+    pub diarization_shift: f32,
     pub max_upload_mb: usize,
     /// Longest accepted recording; protects a small VPS from a 10-hour upload.
     pub max_minutes: u32,
@@ -61,7 +64,7 @@ impl Config {
             Profile::Full => cpus.clamp(1, 8),
         };
         let default_max_min = match profile {
-            Profile::Lite => "180",
+            Profile::Lite => "120",
             Profile::Full => "480",
         };
         Self {
@@ -73,6 +76,16 @@ impl Config {
             asr,
             threads: env("MRA_THREADS", &default_threads.to_string()).parse().unwrap_or(default_threads),
             diarization: env("MRA_DIARIZATION", "on") != "off",
+            diarization_shift: env(
+                "MRA_DIARIZATION_SHIFT",
+                match profile {
+                    Profile::Lite => "0.5",
+                    Profile::Full => "0.2",
+                },
+            )
+            .parse::<f32>()
+            .unwrap_or(0.5)
+            .clamp(0.05, 1.0),
             max_upload_mb: env("MRA_MAX_UPLOAD_MB", "500").parse().unwrap_or(500),
             max_minutes: env("MRA_MAX_MINUTES", default_max_min).parse().unwrap_or(180),
             keep_audio: env("MRA_KEEP_AUDIO", "off") == "on",

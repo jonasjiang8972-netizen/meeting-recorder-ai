@@ -9,7 +9,7 @@ use crate::audio;
 use crate::config::{AsrMode, Profile};
 use crate::state::Shared;
 use anyhow::{bail, Result};
-use mra_core::model::{MeetingStatus, Segment, TrackKind, UiLang};
+use mra_core::model::{MeetingStatus, TrackKind, UiLang};
 use mra_core::pipeline::{self, PipelineOptions};
 use rusqlite::params;
 use std::sync::Arc;
@@ -34,6 +34,11 @@ pub async fn worker(state: Shared, mut rx: tokio::sync::mpsc::UnboundedReceiver<
         if state.cfg.profile == Profile::Lite {
             // Lite: give the memory back between jobs.
             *state.asr_cache.lock().unwrap() = None;
+            #[cfg(target_os = "linux")]
+            // SAFETY: malloc_trim only releases free heap pages to the OS.
+            unsafe {
+                libc::malloc_trim(0);
+            }
         }
     }
 }
@@ -68,12 +73,9 @@ fn local_asr(state: &Shared) -> Result<Arc<asr::local::LocalAsr>> {
     if let Some(a) = state.asr_cache.lock().unwrap().clone() {
         return Ok(a);
     }
-    // Lite keeps to the core pack: Qwen3-ASR alone would need ~1.5 GB.
-    let allowed: &[&str] = match state.cfg.profile {
-        Profile::Lite => &["core"],
-        Profile::Full => &[],
-    };
-    let a = Arc::new(asr::local::LocalAsr::load(&state.cfg.models_dir, state.cfg.threads, allowed)?);
+    // Lite only downloads the core pack (Qwen3-ASR alone would need ~1.5 GB),
+    // so routing stays on SenseVoice there.
+    let a = Arc::new(asr::local::LocalAsr::load(&state.cfg.models_dir)?);
     *state.asr_cache.lock().unwrap() = Some(a.clone());
     Ok(a)
 }
@@ -98,7 +100,7 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     let mut next_speaker = 1usize;
     let mut duration_ms = 0i64;
 
-    for (ti, (kind, path, _)) in tracks.iter().enumerate() {
+    for (kind, path, _) in tracks.iter() {
         let stage = format!("asr:{}", kind.as_str());
         state.set_progress(id, &stage, 0, 1);
         let samples = Arc::new(audio::decode_16k_mono(std::path::Path::new(path)).await?);
@@ -108,18 +110,82 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
         }
         duration_ms = duration_ms.max(secs as i64 * 1000);
 
+        // 1. Diarization first (light models; also used with cloud ASR), so local
+        //    ASR can run per speaker turn and every line has exactly one speaker.
+        let mut diar: Option<(Vec<crate::diarize::Span>, Vec<crate::diarize::SpeakerInfo>)> = None;
+        #[cfg(feature = "local-asr")]
+        if state.cfg.diarization {
+            state.set_progress(id, &format!("diarize:{}", kind.as_str()), 0, 1);
+            let s = samples.clone();
+            let dir = state.cfg.models_dir.clone();
+            let threads = state.cfg.threads;
+            let shift = state.cfg.diarization_shift;
+            let n = if *kind == TrackKind::Mic && two_tracks { 0 } else { num_speakers };
+            let t_d = std::time::Instant::now();
+            let res = tokio::task::spawn_blocking(move || {
+                let spans = crate::diarize::run(&dir, threads, &s, n, shift)?;
+                let cls = crate::diarize::gender_classifier(&dir, threads);
+                let cls_ref = cls.as_ref().map(|c| c as &dyn Fn(&[f32]) -> Option<&'static str>);
+                let infos = crate::diarize::speaker_infos(&s, &spans, cls_ref);
+                anyhow::Ok((spans, infos))
+            })
+            .await?;
+            tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, diarize_s = t_d.elapsed().as_secs_f32(), "diarization done");
+            match res {
+                Ok(v) if !v.0.is_empty() => diar = Some(v),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("diarization skipped: {e:#}"),
+            }
+        }
+
+        // 2. Speech recognition.
+        state.set_progress(id, &stage, 0, 1);
         let st = state.clone();
         let idc = id.to_string();
         let stage_c = stage.clone();
         let progress = move |d: usize, t: usize| st.set_progress(&idc, &stage_c, d, t);
-        let utts: Vec<Utterance> = match state.cfg.asr {
-            AsrMode::Cloud => asr::transcribe_cloud(&state.cloud_asr_settings(), &samples, &progress).await?,
+        let t_asr = std::time::Instant::now();
+        let (utts, spk_idx): (Vec<Utterance>, Vec<Option<i32>>) = match state.cfg.asr {
+            AsrMode::Cloud => {
+                let u = asr::transcribe_cloud(&state.cloud_asr_settings(), &samples, &progress).await?;
+                let idx = match &diar {
+                    Some((spans, _)) => crate::diarize::assign(&u, spans),
+                    None => vec![None; u.len()],
+                };
+                (u, idx)
+            }
             AsrMode::Local => {
                 #[cfg(feature = "local-asr")]
                 {
                     let a = local_asr(state)?;
                     let s = samples.clone();
-                    tokio::task::spawn_blocking(move || a.transcribe(&s, &progress)).await??
+                    let regions = match &diar {
+                        Some((spans, _)) => crate::diarize::regions(spans, s.len(), audio::SR),
+                        None => vec![crate::diarize::Region { start: 0, end: s.len(), speaker: None }],
+                    };
+                    tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                        let total = s.len();
+                        let mut utts = Vec::new();
+                        let mut idx = Vec::new();
+                        for r in &regions {
+                            let off = r.start as i64 * 1000 / audio::SR as i64;
+                            let noop = |_: usize, _: usize| {};
+                            for mut u in a.transcribe(&s[r.start..r.end], &noop)? {
+                                // Outside every speaker turn, 1-2 character results are
+                                // noise or music read as words ("I.", "嗯").
+                                if r.speaker.is_none() && meaningful_chars(&u.text) < 3 {
+                                    continue;
+                                }
+                                u.start_ms += off;
+                                u.end_ms += off;
+                                utts.push(u);
+                                idx.push(r.speaker);
+                            }
+                            progress(r.end, total);
+                        }
+                        Ok((utts, idx))
+                    })
+                    .await??
                 }
                 #[cfg(not(feature = "local-asr"))]
                 {
@@ -127,60 +193,39 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
                 }
             }
         };
+        tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, asr_s = t_asr.elapsed().as_secs_f32(), utterances = utts.len(), "asr done");
 
-        // Diarization (optional; light models, also used in cloud-ASR mode).
+        // 3. Speaker names in order of first appearance.
         let mut speakers: Vec<Option<String>> = vec![None; utts.len()];
-        #[cfg(feature = "local-asr")]
-        if state.cfg.diarization && !utts.is_empty() {
-            state.set_progress(id, &format!("diarize:{}", kind.as_str()), 0, 1);
-            let s = samples.clone();
-            let dir = state.cfg.models_dir.clone();
-            let threads = state.cfg.threads;
-            let n = if *kind == TrackKind::Mic && two_tracks { 0 } else { num_speakers };
-            let res = tokio::task::spawn_blocking(move || {
-                let spans = crate::diarize::run(&dir, threads, &s, n)?;
-                let cls = crate::diarize::gender_classifier(&dir, threads);
-                let cls_ref = cls.as_ref().map(|c| c as &dyn Fn(&[f32]) -> Option<&'static str>);
-                let infos = crate::diarize::speaker_infos(&s, &spans, cls_ref);
-                anyhow::Ok((spans, infos))
-            })
-            .await?;
-            match res {
-                Ok((spans, infos)) => {
-                    let assigned = crate::diarize::assign(&utts, &spans);
-                    // Number speakers in order of first appearance.
-                    let mut order: Vec<i32> = Vec::new();
-                    for a in assigned.iter().flatten() {
-                        if !order.contains(a) {
-                            order.push(*a);
-                        }
-                    }
-                    let mut names = std::collections::HashMap::new();
-                    for idx in &order {
-                        let name = if two_tracks && *kind == TrackKind::Mic && order.len() == 1 {
-                            kind.label(ui).to_string()
-                        } else {
-                            let n = speaker_label(ui, next_speaker);
-                            next_speaker += 1;
-                            n
-                        };
-                        let info = infos.iter().find(|i| i.index == *idx);
-                        speaker_rows.push((
-                            kind.as_str().to_string(),
-                            *idx,
-                            name.clone(),
-                            info.map(|i| i.gender.to_string()).unwrap_or_default(),
-                            info.and_then(|i| i.pitch_hz),
-                            info.map(|i| i.talk_ms).unwrap_or(0),
-                        ));
-                        names.insert(*idx, name);
-                    }
-                    speakers = assigned.iter().map(|a| a.and_then(|a| names.get(&a).cloned())).collect();
+        if let Some((_, infos)) = &diar {
+            let mut order: Vec<i32> = Vec::new();
+            for a in spk_idx.iter().flatten() {
+                if !order.contains(a) {
+                    order.push(*a);
                 }
-                Err(e) => tracing::warn!("diarization skipped: {e:#}"),
             }
+            let mut names = std::collections::HashMap::new();
+            for idx in &order {
+                let name = if two_tracks && *kind == TrackKind::Mic && order.len() == 1 {
+                    kind.label(ui).to_string()
+                } else {
+                    let n = speaker_label(ui, next_speaker);
+                    next_speaker += 1;
+                    n
+                };
+                let info = infos.iter().find(|i| i.index == *idx);
+                speaker_rows.push((
+                    kind.as_str().to_string(),
+                    *idx,
+                    name.clone(),
+                    info.map(|i| i.gender.to_string()).unwrap_or_default(),
+                    info.and_then(|i| i.pitch_hz),
+                    info.map(|i| i.talk_ms).unwrap_or(0),
+                ));
+                names.insert(*idx, name);
+            }
+            speakers = spk_idx.iter().map(|a| a.and_then(|a| names.get(&a).cloned())).collect();
         }
-        let _ = (ti, num_speakers, two_tracks, &mut next_speaker, &mut speaker_rows);
         rows.extend(utts.into_iter().zip(speakers).map(|(u, s)| (*kind, u, s)));
         // `samples` dropped here: at most one decoded track in memory at a time.
     }
@@ -210,7 +255,6 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     )?;
     tx.execute("UPDATE meetings SET duration_ms=?2 WHERE id=?1", params![id, duration_ms])?;
     tx.commit()?;
-    let _ = Segment::clone; // keep the model type in scope for readers
 
     if !state.cfg.keep_audio {
         for (_, path, _) in db.tracks(id)? {
@@ -219,6 +263,10 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     }
     drop(db);
     Ok(())
+}
+
+fn meaningful_chars(t: &str) -> usize {
+    t.chars().filter(|c| c.is_alphanumeric()).count()
 }
 
 fn dominant_lang<'a>(u: impl Iterator<Item = &'a Utterance>) -> String {

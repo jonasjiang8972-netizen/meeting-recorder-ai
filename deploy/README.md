@@ -1,0 +1,102 @@
+# Web 版：部署到自己的 VPS
+
+浏览器里录音或上传录音文件，服务器上完成转写、说话人分离（含男声/女声标注）、本地规则分析，以及用你自己的大模型 Key（BYOK）做纠错和纪要。单用户、自托管，数据只在你的服务器和你选的模型服务商之间流动。
+
+代码在 `crates/server`（`mra-server`），复用桌面端的 `mra-core`（存储、纪要流水线、导出）和 `mra-asr`（识别引擎与语言包路由）。
+
+## 选哪种配置
+
+| 配置 | 适合的服务器 | 转写在哪 | 支持的语言 | 实测 / 估算 |
+| --- | --- | --- | --- | --- |
+| `MRA_PROFILE=lite` + `MRA_ASR=local`（默认） | 1 核 2 GB | 本机 SenseVoice | 中文、粤语、英语、日语、韩语 | **实测**（限制在 1 个 CPU 核）：30 分钟录音 3 分 22 秒处理完（转写 110 秒 + 说话人分离 86 秒），进程内存峰值 635 MB，空闲约 60 MB |
+| `MRA_PROFILE=lite` + `MRA_ASR=cloud` | 1 核 1–2 GB | 你自己的云端 ASR Key（OpenAI 兼容 `/audio/transcriptions`） | 取决于服务商 | 估算：内存峰值约 300 MB（解码后的音频 + 说话人分离），处理时间主要是上传和服务商耗时 |
+| `MRA_PROFILE=full` + `MRA_ASR=local` | 4 核 8 GB 起 | 本机，按语种自动分派 SenseVoice / Qwen3-ASR-0.6B / Omnilingual | 亚太约 90% 人口的会议语言（与桌面版相同） | 估算：模型常驻约 3–4 GB；比 lite 多 1.6 GB 模型下载 |
+
+说明：
+
+- lite 一次只处理一场会议，模型用完就释放；默认单场上限 120 分钟（`MRA_MAX_MINUTES`）。每多 1 小时录音，解码后的音频多占约 230 MB 内存。
+- 大模型纠错和纪要始终走你的 Key，服务器不跑本地大模型，所以 1 核 2 GB 够用。没有 Key 时也会出本地规则分析（摘要、关键词、发言时长、章节、待办候选）。
+- 说话人分离用 pyannote 分段 + 3D-Speaker 声纹 + 聚类；男/女声用 10 MB 的声音事件模型判断，不确定时不标。
+- 测试环境：4 核云主机上用 `taskset` 绑在 1 个核上跑 release 构建，测试音频是 4 人中文对话循环拼成的 30 分钟 webm。真实会议的说话人更多、噪声更大时会慢一些。
+
+## 部署（Docker Compose）
+
+前提：一台有公网 IP 的 Linux VPS，一个指向它的域名（A 记录）。**浏览器只允许在 HTTPS 下录音**，所以要域名；只上传文件的话可以先不配域名。
+
+```bash
+git clone <本仓库> && cd meeting-recorder-ai
+git checkout <web 分支>
+cp deploy/.env.example deploy/.env
+vi deploy/.env            # 改 MRA_DOMAIN、MRA_PASSWORD，按服务器选 MRA_PROFILE / MRA_ASR
+docker compose -f deploy/docker-compose.yml up -d --build
+docker compose -f deploy/docker-compose.yml logs -f app   # 首次启动会下载模型（lite 约 290 MB）
+```
+
+然后打开 `https://你的域名`，用 `MRA_PASSWORD` 登录，在“设置”里填大模型的 Base URL、模型名和 Key（DeepSeek、Gemini 或任意 OpenAI 兼容服务）。
+
+### 在 1 核 2 GB 上构建
+
+编译 Rust 需要约 3 GB 内存和 10 分钟以上。小服务器上二选一：
+
+1. 先加 swap 再构建：
+   ```bash
+   sudo fallocate -l 4G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+   ```
+2. 在自己电脑上构建好镜像再传过去：
+   ```bash
+   docker buildx build --platform linux/amd64 -t mra-server:latest --load .
+   docker save mra-server:latest | gzip | ssh vps 'gunzip | docker load'
+   # 服务器上：在 deploy/.env 里加 MRA_IMAGE=mra-server:latest，然后 up -d（不加 --build）
+   ```
+
+### 中国大陆服务器
+
+- 设 `MRA_MODEL_MIRROR=cn`，语言包从 ModelScope 镜像下载；说话人分离和男女声模型仍从 GitHub 下载，拉不下来时可以手动下载后放进 `deploy/models/`（文件名见 `docker compose run --rm app mra-server model-list lite`）。
+- 构建时如果拉不到 GitHub，把 `sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2`（arm 机器用 `linux-aarch64`）放进 `deploy/vendor/`。
+- 对公众提供服务需要考虑生成式 AI 备案；仅自己或团队内部使用的自托管场景另行评估。
+
+## 不用 Docker
+
+```bash
+sudo apt install ffmpeg
+cargo build --release -p mra-server
+MRA_SERVER_BIN=target/release/mra-server deploy/download-models.sh lite ./models
+MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-server
+```
+
+前面再放一个 Caddy 或 Nginx 做 HTTPS（参考 `deploy/Caddyfile`），反代时带上 `X-Forwarded-Proto`。
+
+## 隐私与数据
+
+- 音频会离开会议所在的电脑，上传到你的服务器。这是和桌面版最大的区别。
+- 默认转写完就删除音频，只保留文字（`MRA_KEEP_AUDIO=off`）。数据在 `deploy/data/meetings.sqlite`。
+- 每场会议可以选“仅本地”（不调用任何大模型），默认允许用你的 Key。
+- 发给大模型的只有文字；`MRA_ASR=cloud` 时音频会发给你配置的 ASR 服务商。
+- API Key 存在服务器的 SQLite 里（界面只显示末 4 位），也可以用环境变量 `MRA_LLM_API_KEY` 传入。
+
+## 配置项
+
+见 [`.env.example`](.env.example)。常用的：
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `MRA_PASSWORD` | 空 | 登录密码。为空时不需要登录，只适合绑在 127.0.0.1 的情况 |
+| `MRA_PROFILE` | `lite` | `lite` / `full` |
+| `MRA_ASR` | `local` | `local` / `cloud` |
+| `MRA_DIARIZATION` | `on` | 说话人分离与男女声标注 |
+| `MRA_UI_LANG` | `zh` | 界面、说话人标签和纪要的语言：`zh` / `ja` / `en` |
+| `MRA_MAX_MINUTES` | lite 120 / full 480 | 单场录音上限 |
+| `MRA_THREADS` | lite 1 / full 核数（最多 8） | 说话人分离用的线程数 |
+| `MRA_KEEP_AUDIO` | `off` | 转写后是否保留音频 |
+
+## 接口
+
+网页用的 JSON 接口也可以直接调用（先 `POST /api/login` 拿 cookie）：`GET/POST /api/meetings`（multipart：`file` 或 `mic` + `system`，`title`，`num_speakers`，`cloud_policy`）、`GET /api/meetings/{id}`、`GET /api/meetings/{id}/export/{md|docx|txt}`、`PUT /api/meetings/{id}/speakers`、`POST /api/meetings/{id}/reprocess`、`GET/PUT /api/settings`。
+
+## 已知限制
+
+- 单用户：一个密码，没有多账号和权限。
+- 录音在浏览器内存里，标签页崩溃会丢失本次录音；长会议建议录完立即上传。
+- 浏览器录“会议标签页声音”只在 Chrome / Edge 桌面版可用（共享时勾选“分享标签页音频”）；Safari 和手机浏览器只能录麦克风。
+- 处理完成前不支持实时字幕。
+- 行业词库、纪要模板还没有网页入口（核心库已支持）。

@@ -1,0 +1,326 @@
+import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { api, AppInfo, CloudPolicy, Domain, fmtTs, Segment, Template, TrackKind } from "../api";
+import { useLang, useT } from "../i18n";
+
+type RecEvent =
+  | { type: "level"; track: TrackKind; db: number }
+  | { type: "segment"; segment: Segment; experimental: boolean; suggest_pack: string | null }
+  | { type: "capture"; event: { kind: string; track: string; device?: string; message?: string } }
+  | { type: "track_silent"; track: TrackKind }
+  | { type: "echo_warning" }
+  | { type: "asr_error"; message: string }
+  | { type: "asr_backlog"; track: TrackKind; pending: number };
+
+const LOCK_LANGS = ["", "zh", "ja", "en", "ko", "yue", "hi", "id", "vi", "fil", "th", "ms", "ur", "bn", "ta", "te", "mr", "gu", "kn"];
+
+export default function RecordPage({
+  info,
+  onInfoChange,
+  onFinished,
+}: {
+  info: AppInfo | null;
+  onInfoChange: () => void;
+  onFinished: (meetingId: string) => void;
+}) {
+  const t = useT();
+  const lang = useLang();
+  const [title, setTitle] = useState("");
+  const [domains, setDomains] = useState<Domain[]>([]);
+  const [templates, setTemplates] = useState<Template[]>([]);
+  const [domain, setDomain] = useState<string>("");
+  const [template, setTemplate] = useState<string>("");
+  const [policy, setPolicy] = useState<CloudPolicy>("local_only");
+  const [locked, setLocked] = useState("");
+  const [recording, setRecording] = useState<AppInfo["recording"]>(null);
+  const [levels, setLevels] = useState<Record<TrackKind, number>>({ mic: -90, system: -90 });
+  const [lines, setLines] = useState<(Segment & { experimental?: boolean })[]>([]);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const bottom = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    api.listDomains().then(setDomains);
+    api.listTemplates().then(setTemplates);
+    api.getSetting("default_cloud_policy").then((p) => p && setPolicy(p as CloudPolicy));
+    api.getSetting("default_domain").then((d) => d && setDomain(d));
+    api.getSetting("default_template").then((d) => d && setTemplate(d));
+  }, []);
+
+  useEffect(() => setRecording(info?.recording ?? null), [info]);
+
+  // Timer.
+  useEffect(() => {
+    if (!recording) return;
+    const h = setInterval(() => api.recordingStatus().then(setRecording), 500);
+    return () => clearInterval(h);
+  }, [recording?.meeting_id]);
+
+  useEffect(() => {
+    const un = listen<RecEvent>("rec", (e) => {
+      const ev = e.payload;
+      switch (ev.type) {
+        case "level":
+          setLevels((l) => ({ ...l, [ev.track]: ev.db }));
+          break;
+        case "segment":
+          setLines((ls) => [...ls, { ...ev.segment, experimental: ev.experimental }].slice(-500));
+          if (ev.suggest_pack) addWarning(`${t("suggest_pack")}${ev.suggest_pack}`);
+          break;
+        case "track_silent":
+          addWarning(`${t("silent_warning")}${ev.track === "mic" ? t("mic") : t("system")}`);
+          break;
+        case "echo_warning":
+          addWarning(t("echo_warning"));
+          break;
+        case "capture":
+          addWarning(`${ev.event.track}: ${ev.event.device ?? ev.event.message ?? ev.event.kind}`);
+          break;
+        case "asr_error":
+          addWarning(ev.message);
+          break;
+      }
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, [lang]);
+
+  // Global shortcut / tray.
+  useEffect(() => {
+    const un = listen("toggle-recording", () => {
+      if (recording) stop();
+      else requestStart();
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, [recording, title, domain, template, policy, locked]);
+
+  useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [lines.length]);
+
+  const addWarning = (w: string) => setWarnings((ws) => (ws.includes(w) ? ws : [...ws, w]));
+
+  const requestStart = async () => {
+    // F-04: consent reminder, mandatory on first use.
+    const hide = await api.getSetting("hide_consent_notice");
+    if (hide === "1") start();
+    else setConsentOpen(true);
+  };
+
+  const start = async () => {
+    setConsentOpen(false);
+    setError(null);
+    setWarnings([]);
+    setLines([]);
+    setBusy(true);
+    try {
+      const r = await api.startRecording({
+        title,
+        domain_id: domain || null,
+        template_id: template || null,
+        cloud_policy: policy,
+        locked_lang: locked || null,
+      });
+      if (r.system_error) addWarning(`${t("system_error")}${r.system_error}`);
+      setRecording(await api.recordingStatus());
+      onInfoChange();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stop = async () => {
+    setBusy(true);
+    try {
+      const id = await api.stopRecording();
+      setRecording(null);
+      onInfoChange();
+      onFinished(id);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const domainName = (d: Domain) => (lang === "ja" ? d.name_ja : d.name_zh);
+
+  return (
+    <div className="col">
+      {info && !info.asr_ready && <div className="warn">{t("no_model")}</div>}
+      {info && !info.os_supported && info.platform === "macos" && <div className="warn">{t("unsupported_os")}</div>}
+
+      <div className="card col">
+        <div className="row">
+          <input
+            aria-label={t("title")}
+            placeholder={t("title")}
+            value={title}
+            disabled={!!recording}
+            onChange={(e) => setTitle(e.target.value)}
+            style={{ flex: 1, minWidth: 240 }}
+          />
+        </div>
+        <div className="row">
+          <label className="field">
+            {t("domain")}
+            <select value={domain} disabled={!!recording} onChange={(e) => setDomain(e.target.value)}>
+              <option value="">{t("none")}</option>
+              {domains.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {domainName(d)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            {t("template")}
+            <select value={template} disabled={!!recording} onChange={(e) => setTemplate(e.target.value)}>
+              <option value="">{t("none")}</option>
+              {templates.map((tp) => (
+                <option key={tp.id} value={tp.id}>
+                  {tp.name[lang] ?? tp.name.zh}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            {t("lock_lang")}
+            <select value={locked} disabled={!!recording} onChange={(e) => setLocked(e.target.value)}>
+              {LOCK_LANGS.map((l) => (
+                <option key={l} value={l}>
+                  {l || t("auto")}
+                </option>
+              ))}
+            </select>
+          </label>
+          <fieldset className="row" style={{ border: "none", padding: 0 }} disabled={!!recording}>
+            <legend className="small muted">{t("cloud_hint")}</legend>
+            <label>
+              <input type="radio" checked={policy === "local_only"} onChange={() => setPolicy("local_only")} /> {t("local_only")}
+            </label>
+            <label>
+              <input type="radio" checked={policy === "allow_cloud"} onChange={() => setPolicy("allow_cloud")} /> {t("allow_cloud")}
+            </label>
+          </fieldset>
+        </div>
+        <div className="row" style={{ justifyContent: "space-between" }}>
+          <div className="row">
+            {!recording ? (
+              <button className="primary" disabled={busy || !info?.asr_ready} onClick={requestStart}>
+                ● {t("start")}
+              </button>
+            ) : (
+              <>
+                {recording.paused ? (
+                  <button onClick={() => api.resumeRecording().then(() => api.recordingStatus().then(setRecording))}>
+                    {t("resume")}
+                  </button>
+                ) : (
+                  <button onClick={() => api.pauseRecording().then(() => api.recordingStatus().then(setRecording))}>
+                    {t("pause")}
+                  </button>
+                )}
+                <button className="danger" disabled={busy} onClick={stop}>
+                  ■ {t("stop")}
+                </button>
+              </>
+            )}
+            <span className="small muted">⌘/Ctrl + Shift + R</span>
+          </div>
+          <div className="row">
+            <span className="timer" aria-live="off">{fmtTs(recording?.elapsed_ms ?? 0)}</span>
+          </div>
+        </div>
+        <div className="row">
+          <Meter label={t("mic")} db={recording ? levels.mic : -90} />
+          <Meter label={t("system")} db={recording ? levels.system : -90} />
+        </div>
+        {error && <div className="err">{error}</div>}
+        {warnings.map((w) => (
+          <div key={w} className="warn" role="status">
+            {w}
+          </div>
+        ))}
+      </div>
+
+      <div className="card">
+        <div className="transcript" aria-live="polite">
+          {lines.map((s) => (
+            <div key={s.id} className="line">
+              <span className="muted small">{fmtTs(s.start_ms)}</span>
+              <span className={`who-${s.track_kind}`}>{s.track_kind === "mic" ? t("me") : t("them")}</span>
+              <span className="small muted" title={s.experimental ? t("experimental_lang") : s.asr_engine}>
+                {s.lang}
+                {s.experimental ? "*" : ""}
+              </span>
+              <span>{s.text_final}</span>
+            </div>
+          ))}
+          <div ref={bottom} />
+        </div>
+      </div>
+
+      {consentOpen && <ConsentModal onCancel={() => setConsentOpen(false)} onContinue={start} />}
+    </div>
+  );
+}
+
+function Meter({ label, db }: { label: string; db: number }) {
+  const w = Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
+  return (
+    <div className="row small">
+      <span style={{ width: 70 }}>{label}</span>
+      <div className="meter" role="meter" aria-label={label} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(db)}>
+        <div style={{ width: `${w}%` }} />
+      </div>
+    </div>
+  );
+}
+
+function ConsentModal({ onCancel, onContinue }: { onCancel: () => void; onContinue: () => void }) {
+  const t = useT();
+  const [copied, setCopied] = useState(false);
+  const [hide, setHide] = useState(false);
+  return (
+    <div className="modal-bg" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+      <div className="modal col">
+        <h3 id="consent-title">{t("consent_title")}</h3>
+        <p>{t("consent_body")}</p>
+        <pre>{t("consent_script")}</pre>
+        <div className="row">
+          <button
+            onClick={() =>
+              navigator.clipboard.writeText(t("consent_script")).then(() => {
+                setCopied(true);
+              })
+            }
+          >
+            {copied ? t("copied") : t("copy")}
+          </button>
+          <label className="small">
+            <input type="checkbox" checked={hide} onChange={(e) => setHide(e.target.checked)} /> {t("dont_show")}
+          </label>
+        </div>
+        <div className="row">
+          <button
+            className="primary"
+            autoFocus
+            onClick={async () => {
+              if (hide) await api.setSetting("hide_consent_notice", "1");
+              onContinue();
+            }}
+          >
+            {t("continue")}
+          </button>
+          <button onClick={onCancel}>{t("cancel")}</button>
+        </div>
+      </div>
+    </div>
+  );
+}

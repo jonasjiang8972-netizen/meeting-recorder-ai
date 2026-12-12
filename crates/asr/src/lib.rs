@@ -1,0 +1,355 @@
+//! Local speech recognition on sherpa-onnx (architecture PRD 4.2–4.3.1).
+//!
+//! * Silero VAD cuts each track into speech segments (600 ms silence,
+//!   20 s max, 250 ms min).
+//! * Each segment is language-identified, routed to the pack owning that
+//!   language (core: SenseVoice, Asia: Qwen3-ASR-0.6B, South Asia/long tail:
+//!   Omnilingual CTC) and transcribed. One meeting may mix engines.
+//! * Recognizers load lazily and can be unloaded to respect the 8 GB budget.
+
+use anyhow::{anyhow, Context, Result};
+use mra_core::langpack::{normalize_lang, Catalog, EngineKind, Pack, Route, Router};
+use sherpa_onnx::{
+    OfflineOmnilingualAsrCtcModelConfig, OfflineQwen3ASRModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
+    OfflineSenseVoiceModelConfig, SileroVadModelConfig, SpokenLanguageIdentification,
+    SpokenLanguageIdentificationConfig, SpokenLanguageIdentificationWhisperConfig, VadModelConfig,
+    VoiceActivityDetector,
+};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+pub const SAMPLE_RATE: i32 = 16_000;
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct AsrResult {
+    pub text: String,
+    pub lang: String,
+    pub engine: String,
+    pub experimental: bool,
+    /// Language detected but no installed pack covers it.
+    pub suggest_pack: Option<String>,
+}
+
+pub struct AsrHub {
+    models_dir: PathBuf,
+    catalog: Catalog,
+    threads: i32,
+    recognizers: Mutex<HashMap<EngineKind, Arc<OfflineRecognizer>>>,
+    lid: Mutex<Option<Arc<SpokenLanguageIdentification>>>,
+}
+
+impl AsrHub {
+    pub fn new(models_dir: PathBuf, catalog: Catalog) -> Self {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Self {
+            models_dir,
+            catalog,
+            // Two tracks decode in parallel; leave a core for the UI and the meeting app.
+            threads: ((cores.saturating_sub(1)) / 2).max(1) as i32,
+            recognizers: Mutex::new(HashMap::new()),
+            lid: Mutex::new(None),
+        }
+    }
+
+    pub fn catalog(&self) -> &Catalog {
+        &self.catalog
+    }
+
+    pub fn models_dir(&self) -> &Path {
+        &self.models_dir
+    }
+
+    fn pack_dir(&self, p: &Pack) -> PathBuf {
+        self.models_dir.join(&p.dir)
+    }
+
+    fn file(&self, p: &Pack, key: &str) -> Result<String> {
+        let name = p.files.get(key).ok_or_else(|| anyhow!("pack {} lacks file key {key}", p.id))?;
+        let path = self.pack_dir(p).join(name);
+        Ok(path.to_string_lossy().into_owned())
+    }
+
+    pub fn is_installed(&self, p: &Pack) -> bool {
+        p.files.values().all(|f| self.pack_dir(p).join(f).exists())
+    }
+
+    pub fn installed_packs(&self) -> Vec<String> {
+        self.catalog.packs.iter().filter(|p| self.is_installed(p)).map(|p| p.id.clone()).collect()
+    }
+
+    pub fn vad_path(&self) -> PathBuf {
+        self.models_dir.join("silero_vad.onnx")
+    }
+
+    pub fn ready(&self) -> bool {
+        self.vad_path().exists() && self.catalog.pack("core").map(|p| self.is_installed(p)).unwrap_or(false)
+    }
+
+    /// A fresh VAD per track (it is stateful).
+    pub fn new_vad(&self) -> Result<VoiceActivityDetector> {
+        let cfg = VadModelConfig {
+            silero_vad: SileroVadModelConfig {
+                model: Some(self.vad_path().to_string_lossy().into_owned()),
+                threshold: 0.5,
+                min_silence_duration: 0.6,
+                min_speech_duration: 0.25,
+                window_size: 512,
+                max_speech_duration: 20.0,
+            },
+            sample_rate: SAMPLE_RATE,
+            num_threads: 1,
+            provider: Some("cpu".into()),
+            debug: false,
+            ..Default::default()
+        };
+        VoiceActivityDetector::create(&cfg, 60.0).ok_or_else(|| anyhow!("failed to load Silero VAD"))
+    }
+
+    fn recognizer(&self, kind: EngineKind) -> Result<Arc<OfflineRecognizer>> {
+        if let Some(r) = self.recognizers.lock().unwrap().get(&kind) {
+            return Ok(r.clone());
+        }
+        let p = self.catalog.pack_for_engine(kind).ok_or_else(|| anyhow!("no pack for {kind:?}"))?;
+        if !self.is_installed(p) {
+            return Err(anyhow!("language pack '{}' is not installed", p.id));
+        }
+        let mut cfg = OfflineRecognizerConfig::default();
+        cfg.model_config.num_threads = self.threads;
+        cfg.model_config.provider = Some("cpu".into());
+        match kind {
+            EngineKind::SenseVoice => {
+                cfg.model_config.sense_voice = OfflineSenseVoiceModelConfig {
+                    model: Some(self.file(p, "model")?),
+                    language: Some("auto".into()),
+                    use_itn: true,
+                };
+                cfg.model_config.tokens = Some(self.file(p, "tokens")?);
+            }
+            EngineKind::Qwen3Asr => {
+                cfg.model_config.qwen3_asr = OfflineQwen3ASRModelConfig {
+                    conv_frontend: Some(self.file(p, "conv_frontend")?),
+                    encoder: Some(self.file(p, "encoder")?),
+                    decoder: Some(self.file(p, "decoder")?),
+                    tokenizer: Some(self.file(p, "tokenizer")?),
+                    seed: 42,
+                    ..Default::default()
+                };
+                cfg.model_config.tokens = Some(String::new());
+            }
+            EngineKind::OmnilingualCtc => {
+                cfg.model_config.omnilingual = OfflineOmnilingualAsrCtcModelConfig { model: Some(self.file(p, "model")?) };
+                cfg.model_config.tokens = Some(self.file(p, "tokens")?);
+            }
+            EngineKind::WhisperLid => return Err(anyhow!("whisper pack is used for language ID only")),
+        }
+        let r = Arc::new(
+            OfflineRecognizer::create(&cfg).with_context(|| format!("failed to load {kind:?} from {}", self.pack_dir(p).display()))?,
+        );
+        self.recognizers.lock().unwrap().insert(kind, r.clone());
+        Ok(r)
+    }
+
+    fn lid(&self) -> Result<Arc<SpokenLanguageIdentification>> {
+        if let Some(l) = self.lid.lock().unwrap().as_ref() {
+            return Ok(l.clone());
+        }
+        let p = self.catalog.pack("lid").ok_or_else(|| anyhow!("no lid pack"))?;
+        let cfg = SpokenLanguageIdentificationConfig {
+            whisper: SpokenLanguageIdentificationWhisperConfig {
+                encoder: Some(self.file(p, "encoder")?),
+                decoder: Some(self.file(p, "decoder")?),
+                tail_paddings: -1,
+            },
+            num_threads: 1,
+            ..Default::default()
+        };
+        let l = Arc::new(SpokenLanguageIdentification::create(&cfg).ok_or_else(|| anyhow!("failed to load language ID"))?);
+        *self.lid.lock().unwrap() = Some(l.clone());
+        Ok(l)
+    }
+
+    /// Frees all models (before the post-meeting stages; PRD 4.9 memory budget).
+    pub fn unload_all(&self) {
+        self.recognizers.lock().unwrap().clear();
+        *self.lid.lock().unwrap() = None;
+    }
+
+    fn decode(&self, kind: EngineKind, samples: &[f32]) -> Result<(String, String)> {
+        let r = self.recognizer(kind)?;
+        let stream = r.create_stream();
+        stream.accept_waveform(SAMPLE_RATE, samples);
+        r.decode(&stream);
+        let res = stream.get_result().ok_or_else(|| anyhow!("no result"))?;
+        let lang = normalize_lang(&res.lang);
+        Ok((tidy_spaces(&strip_tags(&res.text)), lang))
+    }
+
+    /// Transcribes one 16 kHz mono speech segment.
+    /// `locked`: the user's main-language lock for this meeting, if any.
+    pub fn transcribe(&self, samples: &[f32], locked: Option<&str>) -> Result<AsrResult> {
+        let installed = self.installed_packs();
+        let router = Router::new(&self.catalog, installed, false);
+
+        let lang = if let Some(l) = locked {
+            normalize_lang(l)
+        } else if router.needs_lid(None) {
+            let lid = self.lid()?;
+            let st = lid.create_stream();
+            st.accept_waveform(SAMPLE_RATE, samples);
+            lid.compute(&st).map(|r| normalize_lang(&r.lang)).unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        // No LID and no lock: SenseVoice decides (it tags zh/en/ja/ko/yue).
+        if lang.is_empty() {
+            let (text, l) = self.decode(EngineKind::SenseVoice, samples)?;
+            return Ok(AsrResult { text, lang: l, engine: "sense_voice".into(), experimental: false, suggest_pack: None });
+        }
+
+        match router.route(&lang) {
+            Route::Local { engine, experimental, .. } => {
+                let (text, l) = self.decode(engine, samples)?;
+                let lang = if l.is_empty() { lang } else { l };
+                Ok(AsrResult { text, lang, engine: engine_name(engine).into(), experimental, suggest_pack: None })
+            }
+            Route::Cloud { lang } | Route::Fallback { lang, suggest_pack: None } => {
+                let (text, _) = self.decode(EngineKind::SenseVoice, samples)?;
+                Ok(AsrResult { text, lang, engine: "sense_voice".into(), experimental: true, suggest_pack: None })
+            }
+            Route::Fallback { lang, suggest_pack } => {
+                let (text, _) = self.decode(EngineKind::SenseVoice, samples)?;
+                Ok(AsrResult { text, lang, engine: "sense_voice".into(), experimental: true, suggest_pack })
+            }
+        }
+    }
+}
+
+pub fn engine_name(e: EngineKind) -> &'static str {
+    match e {
+        EngineKind::SenseVoice => "sense_voice",
+        EngineKind::WhisperLid => "whisper_lid",
+        EngineKind::Qwen3Asr => "qwen3_asr_0.6b",
+        EngineKind::OmnilingualCtc => "omnilingual_ctc_300m",
+    }
+}
+
+/// SenseVoice output carries tags such as `<|zh|><|NEUTRAL|><|Speech|>`; the
+/// C API strips them from `text`, but older models may leak them.
+pub fn strip_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0;
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '<' && chars.get(i + 1) == Some(&'|') {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if depth > 0 && chars[i] == '|' && chars.get(i + 1) == Some(&'>') {
+            depth -= 1;
+            i += 2;
+            continue;
+        }
+        if depth == 0 {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+    out.trim().to_string()
+}
+
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x3000..=0x303F)
+}
+
+/// Some decodes join CJK tokens with spaces ("うち の 中学"). Remove a space
+/// when both neighbours are CJK; keep spaces around Latin words and Hangul.
+pub fn tidy_spaces(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    for (i, c) in chars.iter().enumerate() {
+        if *c == ' ' && i > 0 && i + 1 < chars.len() && is_cjk(chars[i - 1]) && is_cjk(chars[i + 1]) {
+            continue;
+        }
+        out.push(*c);
+    }
+    out
+}
+
+/// Audio kept before a VAD speech start: Silero tends to clip the first
+/// syllable (e.g. "うちの" → "の").
+pub const PRE_ROLL: usize = SAMPLE_RATE as usize / 4;
+
+/// One speech segment cut by the VAD, timestamps relative to the input start.
+#[derive(Debug, Clone)]
+pub struct SpeechChunk {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub samples: Vec<f32>,
+}
+
+/// Reads any PCM/float WAV and returns 16 kHz mono samples.
+pub fn read_wav_16k(path: &Path) -> Result<Vec<f32>> {
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    let raw: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, _) => reader.samples::<f32>().filter_map(|s| s.ok()).collect(),
+        (hound::SampleFormat::Int, 16) => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
+        (hound::SampleFormat::Int, bits) => {
+            let scale = (1i64 << (bits - 1)) as f32;
+            reader.samples::<i32>().filter_map(|s| s.ok()).map(|s| s as f32 / scale).collect()
+        }
+    };
+    let mono = mra_core::audio_util::to_mono(&raw, spec.channels as usize);
+    Ok(mra_core::audio_util::Resampler::new(spec.sample_rate, SAMPLE_RATE as u32).process(&mono))
+}
+
+/// Cuts 16 kHz mono audio into speech chunks with pre-roll (offline use:
+/// imports, crash recovery, server-side processing).
+pub fn vad_segments(hub: &AsrHub, samples: &[f32]) -> Result<Vec<SpeechChunk>> {
+    let vad = hub.new_vad()?;
+    let mut out = Vec::new();
+    let sr = SAMPLE_RATE as i64;
+    let drain = |v: &VoiceActivityDetector, out: &mut Vec<SpeechChunk>| {
+        while !v.is_empty() {
+            if let Some(seg) = v.front() {
+                let start = seg.start().max(0) as usize;
+                let pre = start.saturating_sub(PRE_ROLL);
+                let mut s = samples[pre..start.min(samples.len())].to_vec();
+                s.extend_from_slice(seg.samples());
+                let start_ms = pre as i64 * 1000 / sr;
+                out.push(SpeechChunk { start_ms, end_ms: start_ms + s.len() as i64 * 1000 / sr, samples: s });
+            }
+            v.pop();
+        }
+    };
+    let whole = samples.len() / 512 * 512;
+    // One Silero window per call (see recorder): bigger buffers clip speech starts.
+    for chunk in samples[..whole].chunks(512) {
+        vad.accept_waveform(chunk);
+        drain(&vad, &mut out);
+    }
+    vad.flush();
+    drain(&vad, &mut out);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn spaces() {
+        assert_eq!(tidy_spaces("うち の 中学 は、50 円 の パン"), "うちの中学は、50 円のパン");
+        assert_eq!(tidy_spaces("用 Kubernetes 部署"), "用 Kubernetes 部署");
+        assert_eq!(tidy_spaces("조금만 생각을"), "조금만 생각을");
+    }
+
+    #[test]
+    fn tags() {
+        assert_eq!(strip_tags("<|zh|><|NEUTRAL|>你好"), "你好");
+    }
+}

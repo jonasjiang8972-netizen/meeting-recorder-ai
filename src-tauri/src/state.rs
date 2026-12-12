@@ -1,0 +1,123 @@
+use mra_asr::AsrHub;
+use crate::recorder::Recorder;
+use anyhow::Result;
+use mra_core::db::Db;
+use mra_core::dict::{Glossary, Term};
+use mra_core::langpack;
+use mra_core::llm::{LlmClient, OpenAiCompatClient};
+use mra_core::model::UiLang;
+use serde::Deserialize;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub struct AppState {
+    pub db: Arc<Mutex<Db>>,
+    pub data_dir: PathBuf,
+    pub meetings_dir: PathBuf,
+    pub hub: Arc<AsrHub>,
+    pub recorder: Mutex<Option<Recorder>>,
+    /// Meetings whose post-processing is running (avoid double runs).
+    pub processing: Mutex<std::collections::HashSet<String>>,
+}
+
+#[derive(Deserialize)]
+struct DomainsFile {
+    domains: Vec<DomainSeed>,
+}
+#[derive(Deserialize)]
+struct DomainSeed {
+    id: String,
+    name_zh: String,
+    name_ja: String,
+    terms: Vec<TermSeed>,
+}
+#[derive(Deserialize)]
+struct TermSeed {
+    term: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+    #[serde(default)]
+    lang: String,
+    #[serde(default)]
+    source_url: String,
+}
+
+pub const DOMAINS_JSON: &str = include_str!("../../resources/domains.json");
+pub const TEMPLATES_JSON: &str = include_str!("../../resources/templates.json");
+
+impl AppState {
+    pub fn init(data_dir: PathBuf) -> Result<Self> {
+        std::fs::create_dir_all(&data_dir)?;
+        let meetings_dir = data_dir.join("meetings");
+        std::fs::create_dir_all(&meetings_dir)?;
+        let mut db = Db::open(&data_dir.join("meetings.db"))?;
+        seed_builtin(&mut db)?;
+        let hub = Arc::new(AsrHub::new(data_dir.join("models"), langpack::catalog()));
+        Ok(Self {
+            db: Arc::new(Mutex::new(db)),
+            data_dir,
+            meetings_dir,
+            hub,
+            recorder: Mutex::new(None),
+            processing: Mutex::new(Default::default()),
+        })
+    }
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.db.lock().unwrap().get_setting(key).ok().flatten()
+    }
+
+    pub fn ui_lang(&self) -> UiLang {
+        match self.setting("ui_lang").as_deref() {
+            Some("ja") => UiLang::Ja,
+            Some("en") => UiLang::En,
+            _ => UiLang::Zh,
+        }
+    }
+
+    pub fn glossary(&self, domain_id: Option<&str>) -> Option<Glossary> {
+        let id = domain_id?;
+        let terms: Vec<Term> = self.db.lock().unwrap().terms(id).ok()?;
+        (!terms.is_empty()).then(|| Glossary::new(terms))
+    }
+
+    /// The active cloud provider with its key, if configured.
+    pub fn llm_client(&self) -> Option<(Arc<dyn LlmClient>, String, String)> {
+        let active = self.setting("provider_active")?;
+        let (cfg, keyref) = self.db.lock().unwrap().providers().ok()?.into_iter().find(|(p, _)| p.id == active)?;
+        let key = crate::keychain::get(&keyref).ok()??;
+        let (rm, sm) = (cfg.refine_model.clone(), cfg.summary_model.clone());
+        let c = OpenAiCompatClient::new(cfg, key).ok()?;
+        Some((Arc::new(c), rm, sm))
+    }
+}
+
+fn seed_builtin(db: &mut Db) -> Result<()> {
+    let f: DomainsFile = serde_json::from_str(DOMAINS_JSON)?;
+    let seeded = db.get_setting("builtin_domains_seeded")?.is_some();
+    for d in f.domains {
+        db.upsert_domain(&d.id, &d.name_zh, &d.name_ja, true)?;
+        if seeded {
+            continue;
+        }
+        let terms: Vec<Term> = d
+            .terms
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| Term {
+                id: format!("builtin:{}:{i}", d.id),
+                domain_id: d.id.clone(),
+                term: t.term,
+                aliases: t.aliases,
+                lang: t.lang,
+                weight: 1.0,
+                note: String::new(),
+                source: "builtin".into(),
+                source_url: t.source_url,
+            })
+            .collect();
+        db.insert_terms(&terms)?;
+    }
+    db.set_setting("builtin_domains_seeded", "1")?;
+    Ok(())
+}

@@ -1,0 +1,13 @@
+[package]
+name = "mra-asr"
+description = "Local ASR on sherpa-onnx: Silero VAD, language ID, per-language-pack engine routing (SenseVoice / Qwen3-ASR / Omnilingual). No UI or platform dependencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mra-core = { path = "../core" }
+anyhow.workspace = true
+serde.workspace = true
+hound = "3.5"
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["static"] }

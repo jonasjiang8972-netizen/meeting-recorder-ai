@@ -5,12 +5,12 @@
 
 FROM rust:1-bookworm AS build
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
-COPY crates ./crates
-COPY resources ./resources
+# The whole workspace (src-tauri is a member, so its manifest must exist);
+# only mra-server and its dependencies are compiled.
+COPY . .
 # Optional: put sherpa-onnx-v*-linux-*-static-lib.tar.bz2 in deploy/vendor/
 # to build without reaching GitHub.
-COPY deploy/vendor /vendor
+RUN mkdir -p /vendor && cp deploy/vendor/*.tar.bz2 /vendor/ 2>/dev/null || true
 RUN if ls /vendor/*.tar.bz2 >/dev/null 2>&1; then export SHERPA_ONNX_ARCHIVE_DIR=/vendor; fi; \
     cargo build --release -p mra-server && strip target/release/mra-server
 

@@ -29,6 +29,61 @@ pub struct SpeakerInfo {
     pub talk_ms: i64,
 }
 
+/// A stretch of audio (sample indices) spoken by one speaker, or a gap.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Region {
+    pub start: usize,
+    pub end: usize,
+    pub speaker: Option<i32>,
+}
+
+/// Partitions the whole timeline into speaker turns and the gaps between them,
+/// so local ASR can run per turn (every line gets exactly one speaker) and
+/// speech the diarizer missed is still transcribed (speaker None).
+/// Consecutive spans of the same speaker closer than 0.5 s are merged;
+/// overlapping speech goes to the earlier turn.
+pub fn regions(spans: &[Span], len: usize, sr: u32) -> Vec<Region> {
+    let to = |t: f32| ((t.max(0.0) * sr as f32) as usize).min(len);
+    let mut turns: Vec<Region> = Vec::new();
+    let mut sorted = spans.to_vec();
+    sorted.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+    for s in sorted {
+        let (a, b) = (to(s.start), to(s.end));
+        if b <= a {
+            continue;
+        }
+        if let Some(last) = turns.last_mut() {
+            if last.speaker == Some(s.speaker) && a <= last.end + sr as usize / 2 {
+                last.end = last.end.max(b);
+                continue;
+            }
+            if a < last.end {
+                // Overlap: start the new turn where the previous one ends.
+                if b <= last.end {
+                    continue;
+                }
+                let start = last.end;
+                turns.push(Region { start, end: b, speaker: Some(s.speaker) });
+                continue;
+            }
+        }
+        turns.push(Region { start: a, end: b, speaker: Some(s.speaker) });
+    }
+    let mut out = Vec::new();
+    let mut pos = 0;
+    for t in turns {
+        if t.start > pos {
+            out.push(Region { start: pos, end: t.start, speaker: None });
+        }
+        out.push(t);
+        pos = t.end;
+    }
+    if pos < len {
+        out.push(Region { start: pos, end: len, speaker: None });
+    }
+    out
+}
+
 /// Speaker index with the largest time overlap for each utterance; None when
 /// nothing overlaps.
 pub fn assign(utts: &[Utterance], spans: &[Span]) -> Vec<Option<i32>> {
@@ -48,7 +103,7 @@ pub fn assign(utts: &[Utterance], spans: &[Span]) -> Vec<Option<i32>> {
 }
 
 /// Per-speaker pitch and gender from up to 60 s of that speaker's audio.
-/// `classify` (audio tagger) wins over pitch when it is confident.
+/// `classify` (audio tagger) decides when installed; pitch is the fallback.
 pub fn speaker_infos(
     samples: &[f32],
     spans: &[Span],
@@ -70,7 +125,12 @@ pub fn speaker_infos(
         .into_iter()
         .map(|(i, buf)| {
             let p = median_pitch(&buf, SR);
-            let g = classify.and_then(|c| c(&buf)).unwrap_or_else(|| gender_from_pitch(p));
+            // With the tagger installed its verdict is final ("" when unsure):
+            // pitch alone mislabels raised or stage voices.
+            let g = match classify {
+                Some(c) => c(&buf).unwrap_or(""),
+                None => gender_from_pitch(p),
+            };
             SpeakerInfo { index: i, gender: g, pitch_hz: p, talk_ms: talk[&i] }
         })
         .collect();
@@ -79,7 +139,13 @@ pub fn speaker_infos(
 }
 
 #[cfg(feature = "local-asr")]
-pub fn run(models_dir: &std::path::Path, threads: i32, samples: &[f32], num_speakers: i32) -> anyhow::Result<Vec<Span>> {
+pub fn run(
+    models_dir: &std::path::Path,
+    threads: i32,
+    samples: &[f32],
+    num_speakers: i32,
+    window_shift: f32,
+) -> anyhow::Result<Vec<Span>> {
     use sherpa_onnx as so;
     let seg = models_dir.join(SEGMENTATION_DIR).join("model.onnx");
     let emb = models_dir.join(EMBEDDING_FILE);
@@ -90,7 +156,7 @@ pub fn run(models_dir: &std::path::Path, threads: i32, samples: &[f32], num_spea
         segmentation: so::OfflineSpeakerSegmentationModelConfig {
             pyannote: so::OfflineSpeakerSegmentationPyannoteModelConfig {
                 model: Some(seg.to_string_lossy().into_owned()),
-                ..Default::default()
+                window_shift_ratio: window_shift,
             },
             num_threads: threads,
             debug: false,
@@ -167,6 +233,33 @@ mod tests {
 
     fn u(a: i64, b: i64) -> Utterance {
         Utterance { start_ms: a, end_ms: b, text: "x".into(), lang: "zh".into(), engine: "t".into() }
+    }
+
+    #[test]
+    fn regions_cover_timeline() {
+        let spans = [
+            Span { start: 1.0, end: 2.0, speaker: 0 },
+            Span { start: 2.2, end: 3.0, speaker: 0 },
+            Span { start: 2.8, end: 5.0, speaker: 1 },
+            Span { start: 4.0, end: 4.5, speaker: 2 },
+        ];
+        let r = regions(&spans, 8, 1);
+        // sr = 1 sample/s keeps numbers readable; merge gap is 0 samples then.
+        assert_eq!(r.first().unwrap().start, 0);
+        assert_eq!(r.last().unwrap().end, 8);
+        for w in r.windows(2) {
+            assert_eq!(w[0].end, w[1].start);
+        }
+        let r = regions(&spans, 80, 10);
+        assert_eq!(
+            r,
+            vec![
+                Region { start: 0, end: 10, speaker: None },
+                Region { start: 10, end: 30, speaker: Some(0) },
+                Region { start: 30, end: 50, speaker: Some(1) },
+                Region { start: 50, end: 80, speaker: None },
+            ]
+        );
     }
 
     #[test]

@@ -468,6 +468,145 @@ impl Db {
         }
     }
 
+    // ---------- glossary ----------
+    pub fn upsert_domain(&self, id: &str, name_zh: &str, name_ja: &str, builtin: bool) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO domains(id,name_zh,name_ja,builtin) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(id) DO UPDATE SET name_zh=excluded.name_zh, name_ja=excluded.name_ja",
+            params![id, name_zh, name_ja, builtin],
+        )?;
+        Ok(())
+    }
+
+    /// (id, name_zh, name_ja, builtin, term_count)
+    pub fn domains(&self) -> Result<Vec<(String, String, String, bool, i64)>> {
+        let mut st = self.conn.prepare(
+            "SELECT d.id,d.name_zh,d.name_ja,d.builtin,(SELECT COUNT(*) FROM terms t WHERE t.domain_id=d.id)
+             FROM domains d ORDER BY d.builtin DESC, d.id",
+        )?;
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Inserts terms in one transaction (F-21: 10k terms well under 5 s).
+    pub fn insert_terms(&mut self, terms: &[crate::dict::Term]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut st = tx.prepare(
+                "INSERT OR REPLACE INTO terms(id,domain_id,term,aliases_json,lang,weight,note,source,source_url)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            )?;
+            for t in terms {
+                st.execute(params![
+                    t.id,
+                    t.domain_id,
+                    t.term,
+                    serde_json::to_string(&t.aliases)?,
+                    t.lang,
+                    t.weight,
+                    t.note,
+                    t.source,
+                    t.source_url
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(terms.len())
+    }
+
+    pub fn terms(&self, domain_id: &str) -> Result<Vec<crate::dict::Term>> {
+        let mut st = self.conn.prepare(
+            "SELECT id,domain_id,term,aliases_json,lang,weight,note,source,source_url FROM terms WHERE domain_id=?1 ORDER BY term",
+        )?;
+        let rows = st.query_map([domain_id], |r| {
+            let aliases: String = r.get(3)?;
+            Ok(crate::dict::Term {
+                id: r.get(0)?,
+                domain_id: r.get(1)?,
+                term: r.get(2)?,
+                aliases: serde_json::from_str(&aliases).unwrap_or_default(),
+                lang: r.get(4)?,
+                weight: r.get(5)?,
+                note: r.get(6)?,
+                source: r.get(7)?,
+                source_url: r.get(8)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_term(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM terms WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    /// Bulk removal by source URL prefix (PRD risk table: withdraw a disputed source).
+    pub fn delete_terms_by_source(&self, url_prefix: &str) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM terms WHERE source_url LIKE ?1", [format!("{url_prefix}%")])?)
+    }
+
+    // ---------- providers ----------
+    pub fn upsert_provider(&self, p: &crate::llm::ProviderConfig, keychain_ref: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO providers(id,name,base_url,keychain_ref,refine_model,summary_model,caps_json) VALUES(?1,?2,?3,?4,?5,?6,?7)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, base_url=excluded.base_url, keychain_ref=excluded.keychain_ref,
+               refine_model=excluded.refine_model, summary_model=excluded.summary_model, caps_json=excluded.caps_json",
+            params![p.id, p.name, p.base_url, keychain_ref, p.refine_model, p.summary_model, serde_json::to_string(&p.caps)?],
+        )?;
+        Ok(())
+    }
+
+    /// (config, keychain_ref)
+    pub fn providers(&self) -> Result<Vec<(crate::llm::ProviderConfig, String)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id,name,base_url,keychain_ref,refine_model,summary_model,caps_json FROM providers ORDER BY name")?;
+        let rows = st.query_map([], |r| {
+            let caps: String = r.get(6)?;
+            Ok((
+                crate::llm::ProviderConfig {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    base_url: r.get(2)?,
+                    refine_model: r.get(4)?,
+                    summary_model: r.get(5)?,
+                    caps: serde_json::from_str(&caps).unwrap_or_default(),
+                },
+                r.get(3)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_provider(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM providers WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn update_segment_user(&self, segment_id: i64, new_text: &str) -> Result<()> {
+        let (old, raw): (String, String) = self.conn.query_row(
+            "SELECT text_final,text_raw FROM segments WHERE id=?1",
+            [segment_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let _ = raw;
+        if old == new_text {
+            return Ok(());
+        }
+        self.insert_correction(&Correction {
+            id: 0,
+            segment_id,
+            from_text: old,
+            to_text: new_text.to_string(),
+            source: CorrectionSource::User,
+            term_id: None,
+            status: "applied".into(),
+        })?;
+        self.set_segment_final(segment_id, new_text)
+    }
+
     // ---------- full text search (F-45 groundwork) ----------
     pub fn reindex_meeting(&self, meeting_id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM fts WHERE meeting_id=?1", [meeting_id])?;
