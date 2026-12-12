@@ -73,7 +73,7 @@ fn speaker_label(ui: UiLang, n: usize) -> String {
 }
 
 #[cfg(feature = "local-asr")]
-fn local_asr(state: &Shared) -> Result<Arc<asr::local::LocalAsr>> {
+pub(crate) fn local_asr(state: &Shared) -> Result<Arc<asr::local::LocalAsr>> {
     if let Some(a) = state.asr_cache.lock().unwrap().clone() {
         return Ok(a);
     }

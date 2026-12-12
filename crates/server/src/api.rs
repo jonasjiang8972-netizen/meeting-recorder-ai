@@ -59,6 +59,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/meetings/{id}/reprocess", post(reprocess))
         .route("/api/meetings/{id}/undo-ai", post(undo_ai))
         .route("/api/meetings/{id}/export/{fmt}", get(export_meeting))
+        .route("/api/meetings/{id}/translate", post(crate::translate::start))
+        .route("/api/meetings/{id}/live-captions", get(crate::live::get))
+        .route("/api/live", get(crate::live::ws))
+        .route("/api/meetings/{id}/translation/{lang}", get(crate::translate::get_one).delete(crate::translate::delete_one))
         .route("/api/meetings/{id}/audio/{kind}", get(crate::manage::audio))
         .route("/api/meetings/{id}/audio", axum::routing::delete(crate::manage::delete_audio_one))
         .route("/api/meetings/{id}/segments/{seg}", put(crate::manage::edit_segment))
@@ -241,6 +245,7 @@ async fn create_meeting(State(state): State<Shared>, mut mp: Multipart) -> R<Jso
     let mut policy = CloudPolicy::AllowCloud;
     let mut num_speakers = 0i32;
     let mut tracks: Vec<(TrackKind, String)> = Vec::new();
+    let mut live = String::new();
     let res: R<()> = async {
         while let Some(mut f) = mp.next_field().await.map_err(|e| bad(e.to_string()))? {
             let name = f.name().unwrap_or("").to_string();
@@ -248,6 +253,8 @@ async fn create_meeting(State(state): State<Shared>, mut mp: Multipart) -> R<Jso
                 "title" => title = f.text().await.map_err(|e| bad(e.to_string()))?,
                 "cloud_policy" => policy = CloudPolicy::parse(&f.text().await.map_err(|e| bad(e.to_string()))?),
                 "num_speakers" => num_speakers = f.text().await.unwrap_or_default().trim().parse().unwrap_or(0),
+                // Live captions recorded with this meeting (PRD 5.8 T6), JSON.
+                "live_captions" => live = f.text().await.map_err(|e| bad(e.to_string()))?,
                 "mic" | "system" | "file" => {
                     let kind = if name == "system" { TrackKind::System } else { TrackKind::Mic };
                     if tracks.iter().any(|t| t.0 == kind) {
@@ -303,6 +310,11 @@ async fn create_meeting(State(state): State<Shared>, mut mp: Multipart) -> R<Jso
             "INSERT INTO web_meta(meeting_id,num_speakers) VALUES(?1,?2)",
             params![id, num_speakers.clamp(0, 20)],
         )?;
+        if !live.is_empty() {
+            if let Err(e) = crate::live::save(&db.conn, &id, &live, policy == CloudPolicy::LocalOnly) {
+                tracing::warn!(meeting = %id, "live captions not saved: {e:#}");
+            }
+        }
     }
     state.set_progress(&id, "queued", 0, 1);
     state.jobs.send(id.clone())?;
@@ -341,8 +353,16 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(json!([]));
     let (tin, tout, cost) = db.usage(&id)?;
+    let tl_bytes = crate::translate::size(&db.conn, &id);
+    let live_bytes = crate::live::size(&db.conn, &id);
+    let live_count: i64 = db.conn.query_row("SELECT COUNT(*) FROM web_live_captions WHERE meeting_id=?1", [&id], |r| r.get(0))?;
     let progress = state.progress.lock().unwrap().get(&id).cloned();
+    drop(st);
+    drop(db);
+    let translations = crate::translate::summary(&state, &id)?;
     Ok(Json(json!({
+        "translations": translations, "translations_bytes": tl_bytes,
+        "live_captions": live_count, "live_bytes": live_bytes,
         "meeting": m, "segments": segments, "summary": summary, "analysis": analysis, "speakers": speakers,
         "language": language, "error": error, "corrections": corrections, "progress": progress,
         "usage": {"tokens_in": tin, "tokens_out": tout, "cost_usd": cost},
@@ -419,14 +439,51 @@ async fn undo_ai(State(state): State<Shared>, Path(id): Path<String>) -> R<Json<
     Ok(Json(json!({"ok": true})))
 }
 
-async fn export_meeting(State(state): State<Shared>, Path((id, fmt)): Path<(String, String)>) -> R<Response> {
+#[derive(Deserialize, Default)]
+pub struct ExportQ {
+    /// Translation language to include; empty: original only.
+    #[serde(default)]
+    pub lang: String,
+    /// "only" (translation only) or "bilingual" (default).
+    #[serde(default)]
+    pub mode: String,
+}
+
+/// Renders one meeting as md / txt / docx, with a translation when `q.lang` is set.
+pub fn render_export(state: &Shared, id: &str, fmt: &str, q: &ExportQ) -> R<(Vec<u8>, &'static str, &'static str, String)> {
     let ui = state.ui_lang();
+    let tl = if q.lang.is_empty() { None } else { Some(crate::translate::for_export(state, id, &q.lang)?) };
     let db = state.db.lock().unwrap();
-    let m = db.get_meeting(&id)?.ok_or_else(not_found)?;
-    let segs = db.segments(&id)?;
-    let mins = db.latest_summary(&id)?.map(|x| x.3).unwrap_or_default();
-    let name = export::archive_name(&m);
-    let (body, ctype, ext): (Vec<u8>, &str, &str) = match fmt.as_str() {
+    let m = db.get_meeting(id)?.ok_or_else(not_found)?;
+    let segs = db.segments(id)?;
+    let mins = db.latest_summary(id)?.map(|x| x.3).unwrap_or_default();
+    drop(db);
+    let mut name = export::archive_name(&m);
+    if let Some((lines, tmins)) = &tl {
+        let mode = if q.mode == "only" { export::TranslationMode::Only } else { export::TranslationMode::Bilingual };
+        let tui = mra_core::translate::export_lang(&q.lang, ui);
+        name = format!("{name}_{}", q.lang);
+        let (body, ctype, ext): (Vec<u8>, &str, &str) = match fmt {
+            "md" => (
+                export::translated_markdown(&m, &mins, tmins.as_ref(), &segs, lines, mode, ui, tui)?.into_bytes(),
+                "text/markdown; charset=utf-8",
+                "md",
+            ),
+            "txt" => (
+                (export::translated_lines(&segs, lines, mode, tui).join("\n") + "\n").into_bytes(),
+                "text/plain; charset=utf-8",
+                "txt",
+            ),
+            "docx" => (
+                export::translated_docx(&m, &mins, tmins.as_ref(), &segs, lines, mode, ui, tui)?,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "docx",
+            ),
+            _ => return Err(bad("format must be md, txt or docx")),
+        };
+        return Ok((body, ctype, ext, name));
+    }
+    let (body, ctype, ext): (Vec<u8>, &str, &str) = match fmt {
         "md" => {
             let mut s = export::minutes_markdown(&m, &mins, ui)?;
             s.push_str("\n---\n\n");
@@ -441,6 +498,11 @@ async fn export_meeting(State(state): State<Shared>, Path((id, fmt)): Path<(Stri
         ),
         _ => return Err(bad("format must be md, txt or docx")),
     };
+    Ok((body, ctype, ext, name))
+}
+
+async fn export_meeting(State(state): State<Shared>, Path((id, fmt)): Path<(String, String)>, Query(q): Query<ExportQ>) -> R<Response> {
+    let (body, ctype, ext, name) = render_export(&state, &id, &fmt, &q)?;
     let fname = format!("{name}.{ext}");
     let enc: String = fname
         .bytes()

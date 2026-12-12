@@ -12,8 +12,10 @@ mod bench;
 mod config;
 mod diarize;
 mod jobs;
+mod live;
 mod manage;
 mod state;
+mod translate;
 
 use anyhow::Result;
 use config::Config;
@@ -76,6 +78,7 @@ async fn main() -> Result<()> {
         db: Arc::new(Mutex::new(db)),
         jobs: tx,
         progress: Mutex::new(HashMap::new()),
+        translating: Mutex::new(HashMap::new()),
         #[cfg(feature = "local-asr")]
         asr_cache: Mutex::new(None),
     });

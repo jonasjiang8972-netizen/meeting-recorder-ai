@@ -48,6 +48,22 @@ const STR = {
   missing: ['已删除', '削除済み', 'deleted'], download: ['下载', 'ダウンロード', 'Download'], total: ['合计', '合計', 'Total'],
   tags: ['标签', 'タグ', 'Tags'], addTagShort: ['＋ 标签', '＋ タグ', '+ tag'],
   // storage page
+  translate: ['翻译', '翻訳', 'Translate'], view: ['显示', '表示', 'Show'], original: ['原文', '原文', 'Original'],
+  tlOnly: ['译文', '訳文', 'Translation'], bilingual: ['对照', '対訳', 'Side by side'], targetLang: ['目标语言', '翻訳先の言語', 'Target language'],
+  translating: ['翻译中', '翻訳中', 'Translating'], tlFailed: ['翻译失败：', '翻訳に失敗：', 'Translation failed: '], tlContinue: ['继续翻译', '続きを翻訳', 'Continue'],
+  tlLocal: ['这场会议设为“仅本地”，不能翻译（翻译会把文字发给大模型）。', 'この会議は「ローカルのみ」のため翻訳できません（翻訳は文字を AI モデルに送ります）。', 'This meeting is local-only, so it cannot be translated (translation sends text to the AI model).'],
+  tlNoKey: ['翻译需要 AI Key，请先到“设置”里填写。', '翻訳には AI キーが必要です。設定で入力してください。', 'Translation needs an AI key; add one in Settings.'],
+  tlStale: ['原文已修改，译文过期', '原文が変更され訳文は古くなっています', 'Original edited; translation outdated'],
+  tlStaleN: ['{n} 句译文已过期，点“翻译”可补翻', '{n} 行の訳文が古くなっています。「翻訳」で更新できます', '{n} lines outdated; Translate again to update'],
+  tlDelete: ['删除此译文', 'この訳文を削除', 'Delete this translation'], tlMissing: ['（未翻译）', '（未翻訳）', '(not translated)'],
+  translations: ['译文', '訳文', 'Translations'], liveCaps: ['实时字幕', 'リアルタイム字幕', 'Live captions'],
+  liveOpt: ['实时字幕（须在开始录音前勾选，录音中不能开启）', 'リアルタイム字幕（録音開始前に選択。録音中は有効にできません）', 'Live captions (tick before you start; cannot be turned on mid-recording)'],
+  liveTl: ['同时实时翻译成', '同時に翻訳する言語', 'Also translate live into'], liveNoTl: ['不翻译，只要字幕', '翻訳しない（字幕のみ）', 'No translation, captions only'],
+  liveLocal: ['“仅本地”时不能实时翻译，只能显示字幕。', '「ローカルのみ」ではリアルタイム翻訳は使えません（字幕のみ）。', 'Local-only: captions only, no live translation.'],
+  liveLag: ['服务器跟不上说话速度，已跳过部分字幕。建议在服务器改用云端识别。', 'サーバーが追いつかず一部の字幕を省略しました。クラウド認識の利用をおすすめします。', 'The server cannot keep up, some captions were skipped. Consider cloud ASR on the server.'],
+  liveWait: ['正在整理最后的字幕…', '最後の字幕を処理中…', 'Finishing the last captions…'], liveNone: ['这场会议没有实时字幕。', 'この会議にリアルタイム字幕はありません。', 'No live captions for this meeting.'],
+  liveSaved: ['录音时的实时字幕（只用于现场查看，正式逐字稿见“转写”）', '録音中のリアルタイム字幕（正式な文字起こしは「文字起こし」タブ）', 'Captions shown while recording (the final transcript is in the Transcript tab)'],
+  withTl: ['包含译文', '訳文を含める', 'Include translation'], noTl: ['不含译文', '訳文なし', 'No translation'],
   took: ['处理用时', '処理時間', 'Processing took'], tAsr: ['识别', '認識', 'speech recognition'], tDiar: ['说话人分离', '話者分離', 'speaker separation'],
   oneSpk: ['1（单人，更快）', '1（1人・高速）', '1 (single, faster)'],
   meetingData: ['会议数据（音频 + 数据库）', '会議データ（音声＋DB）', 'Meeting data (audio + database)'],
@@ -75,12 +91,16 @@ const STR = {
   secureCtx: ['浏览器只在 HTTPS 下允许录音。请用 https:// 访问，或先上传录音文件。', '録音は HTTPS でのみ使えます。https:// でアクセスするか、ファイルをアップロードしてください。', 'Browsers only allow recording over HTTPS. Use https:// or upload a file.'],
   usage: ['用量', '使用量', 'Usage'], lines: ['句', '行', 'lines'], back: ['会议库', 'ライブラリ', 'Library'], more: ['更多', 'その他', 'More'],
 };
+const TARGETS = [['zh', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'English'], ['ja', '日本語'], ['ko', '한국어'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'],
+  ['id', 'Bahasa Indonesia'], ['ms', 'Bahasa Melayu'], ['hi', 'हिन्दी'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['pt', 'Português'], ['ru', 'Русский'], ['ar', 'العربية']];
+const langName = (c) => (TARGETS.find((t) => t[0] === c) || [c, c])[1];
+const langOptions = (sel) => TARGETS.map(([c, n]) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${esc(n)}</option>`).join('');
 let LI = 0;
 const T = (k, vars) => { let s = (STR[k] || [k])[LI] ?? STR[k][0]; if (vars) for (const [a, b] of Object.entries(vars)) s = s.replace('{' + a + '}', b); return s; };
 
 // ---------------- state & helpers ----------------
 const S = { me: null, meetings: [], detail: null, tab: 'minutes', rec: null, poll: null, sel: new Set(),
-  f: { q: '', hits: null, status: '', tag: '', lang: '', audio: '', sort: 'new' }, storage: null };
+  tl: {}, tlView: '', f: { q: '', hits: null, status: '', tag: '', lang: '', audio: '', sort: 'new' }, storage: null };
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -198,14 +218,16 @@ function statusChip(m, p) { const cls = busy(m, p) ? 'busy' : m.status; return `
 
 function schedulePoll() {
   clearTimeout(S.poll);
-  if (!S.meetings.some((x) => busy(x.meeting, x.progress))) return;
+  const tlRunning = () => !!(S.detail && S.detail.translations && S.detail.translations.progress && S.detail.translations.progress.running);
+  if (!S.meetings.some((x) => busy(x.meeting, x.progress)) && !tlRunning()) return;
   S.poll = setTimeout(async () => {
     try {
       await loadList(); const r = route();
       if (r.page === 'library') renderLibraryRows();
       if (r.page === 'm' && S.detail && S.detail.meeting.id === r.id) {
-        const was = busy(S.detail.meeting, S.detail.progress); const d = await api('/api/meetings/' + r.id);
-        if (was || busy(d.meeting, d.progress)) { S.detail = d; renderDetail(); }
+        const was = busy(S.detail.meeting, S.detail.progress) || tlRunning(); const d = await api('/api/meetings/' + r.id);
+        const tlNow = !!(d.translations.progress && d.translations.progress.running);
+        if (was || busy(d.meeting, d.progress) || tlNow) { if (was && !tlNow) S.tl = {}; S.detail = d; renderDetail(); }
       }
     } catch (e) { /* retry */ }
     schedulePoll();
@@ -303,10 +325,12 @@ function renderBatch() {
 function exportDialog(ids) {
   modal(`<h3>${esc(T('exportZip'))} · ${ids.length}</h3><div class="muted small">${esc(T('formats'))}</div>
     <div class="row" style="margin:10px 0">${['docx', 'md', 'txt'].map((f) => `<label class="switch"><input type="checkbox" value="${f}" ${f !== 'txt' ? 'checked' : ''}> ${f === 'docx' ? 'Word' : f === 'md' ? 'Markdown' : 'TXT'}</label>`).join('')}</div>
+    <div class="row"><select id="zl" style="width:auto"><option value="">${esc(T('noTl'))}</option>${TARGETS.map(([c, n]) => `<option value="${c}">${esc(T('withTl'))} · ${esc(n)}</option>`).join('')}</select>
+      <select id="zm" style="width:auto"><option value="bilingual">${esc(T('bilingual'))}</option><option value="only">${esc(T('tlOnly'))}</option></select></div>
     <div class="row" style="margin-top:16px"><span class="spacer"></span><button id="mc">${esc(T('cancel'))}</button><button class="primary" id="mo">${esc(T('download'))}</button></div>`,
   (bg, close) => { $('#mc', bg).onclick = close; $('#mo', bg).onclick = () => {
-    const fmt = $$('input:checked', bg).map((i) => i.value).join(','); if (!fmt) return;
-    location.href = `/api/export.zip?ids=${encodeURIComponent(ids.join(','))}&fmt=${fmt}`; close(); }; });
+    const fmt = $$('input:checked', bg).map((i) => i.value).join(','); if (!fmt) return; const zl = $('#zl', bg).value;
+    location.href = `/api/export.zip?ids=${encodeURIComponent(ids.join(','))}&fmt=${fmt}${zl ? `&lang=${zl}&mode=${$('#zm', bg).value}` : ''}`; close(); }; });
 }
 
 // ---------------- new meeting ----------------
@@ -319,13 +343,20 @@ function renderNew(main, menu) {
         <label class="small">${esc(T('speakers'))} <select id="nspk" style="width:auto">${['0', '1', '2', '3', '4', '5', '6', '8', '10'].map((v) => `<option value="${v}">${v === '0' ? esc(T('auto')) : v === '1' ? esc(T('oneSpk')) : v}</option>`).join('')}</select></label>
         <label class="small switch"><input type="checkbox" id="ncloud" checked> ${esc(T('allowCloud'))}</label></div></div>
     <div class="card"><h3>${esc(T('record'))}</h3>${secure ? '' : `<p class="notice">${esc(T('secureCtx'))}</p>`}
+      <label class="small switch" style="display:flex"><input type="checkbox" id="nlive" ${secure ? '' : 'disabled'}> ${esc(T('liveOpt'))}</label>
+      <div class="row small" id="nlivebox" hidden style="margin:6px 0 4px 24px">${esc(T('liveTl'))}
+        <select id="nlivelang" style="width:auto"><option value="">${esc(T('liveNoTl'))}</option>${langOptions(localStorage.mraTl || '')}</select>
+        <span class="muted tiny" id="nlivenote"></span></div>
       <label class="small switch"><input type="checkbox" id="ntab" ${secure && navigator.mediaDevices?.getDisplayMedia ? '' : 'disabled'}> ${esc(T('captureTab'))}</label>
       <div class="row" style="margin-top:16px;gap:20px"><button class="rec-btn" id="brec" ${secure ? '' : 'disabled'}>${esc(T('start'))}</button>
-        <div><div class="timer num" id="rtime">00:00:00</div><div class="meter"><div id="rlvl"></div></div></div></div><p id="rerr" class="error small"></p></div>
+        <div><div class="timer num" id="rtime">00:00:00</div><div class="meter"><div id="rlvl"></div></div></div></div><p id="rerr" class="error small"></p><div id="caps" class="caps" hidden></div></div>
     <div class="card"><h3>${esc(T('upload'))}</h3><label class="drop" id="drop"><input type="file" id="nfile" hidden accept="audio/*,video/*,.m4a,.mp3,.wav,.webm,.ogg,.aac,.flac,.mp4">
       ${esc(T('dropHere'))}<div class="tiny" style="margin-top:6px">≤ ${S.me.max_upload_mb} MB · ≤ ${S.me.max_minutes} min</div></label></div>
     <div id="up" class="card" hidden><div class="small" id="uptext"></div><div class="progress"><div id="upbar" style="width:0"></div></div></div></div>`;
   $('#brec').onclick = () => (S.rec ? stopRecording() : startRecording());
+  const syncLive = () => { $('#nlivebox').hidden = !$('#nlive').checked; const local = !$('#ncloud').checked;
+    $('#nlivelang').disabled = local; if (local) $('#nlivelang').value = ''; $('#nlivenote').textContent = local ? T('liveLocal') : ''; };
+  $('#nlive').onchange = syncLive; $('#ncloud').onchange = syncLive; syncLive();
   $('#nfile').onchange = (e) => { const f = e.target.files[0]; if (f) uploadMeeting({ file: f }); };
   const d = $('#drop');
   d.ondragover = (e) => { e.preventDefault(); d.classList.add('over'); }; d.ondragleave = () => d.classList.remove('over');
@@ -349,6 +380,9 @@ async function startRecording() {
   const ctx = new AudioContext(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(mic).connect(an);
   const buf = new Float32Array(an.fftSize);
   S.rec = { mic: mk(mic), tab: tab ? mk(tab) : null, t0: Date.now(), ctx, mime, title: $('#ntitle').value, spk: $('#nspk').value, cloud: $('#ncloud').checked };
+  // Live captions: decided now, before recording starts (PRD 5.8 T6); the options lock below.
+  if ($('#nlive').checked) { const lang = $('#ncloud').checked ? $('#nlivelang').value : ''; if (lang) localStorage.mraTl = lang; S.rec.live = startLive(ctx, mic, lang); }
+  ['#nlive', '#nlivelang', '#ncloud', '#ntab', '#nspk'].forEach((q) => { const el = $(q); if (el) el.disabled = true; });
   try { S.rec.lock = await navigator.wakeLock?.request('screen'); } catch (e) { /* optional */ }
   window.onbeforeunload = () => T('leaveWarn');
   const btn = $('#brec'); btn.textContent = T('stop'); btn.classList.add('stop');
@@ -361,8 +395,42 @@ async function startRecording() {
   tick();
 }
 
+// Streams 16 kHz Int16 mic audio to the server and shows captions as they come.
+function startLive(ctx, stream, lang) {
+  const L = { lang, caps: new Map(), ws: null, done: null, lagged: false };
+  const box = $('#caps'); box.hidden = false; box.innerHTML = `<div class="muted tiny">${esc(T('liveCaps'))}${lang ? ' · ' + esc(langName(lang)) : ''}</div>`;
+  const render = () => { const list = [...L.caps.values()].slice(-8);
+    box.innerHTML = `<div class="muted tiny">${esc(T('liveCaps'))}${lang ? ' · ' + esc(langName(lang)) : ''}</div>` + (L.lagged ? `<p class="notice small">${esc(T('liveLag'))}</p>` : '') +
+      list.map((c) => `<div class="cap"><span class="ts num">${fmtTs(c.start_ms)}</span> ${esc(c.text)}${c.translation ? `<div class="tl">${esc(c.translation)}</div>` : ''}</div>`).join('');
+    box.scrollTop = box.scrollHeight; };
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live?lang=${encodeURIComponent(lang)}`);
+  ws.binaryType = 'arraybuffer'; L.ws = ws;
+  L.done = new Promise((res) => { L.resolve = res; });
+  ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch (x) { return; }
+    if (m.type === 'caption') { L.caps.set(m.seq, { start_ms: m.start_ms, end_ms: m.end_ms, text: m.text, translation: '' }); render(); }
+    else if (m.type === 'translation') { const c = L.caps.get(m.seq); if (c) { c.translation = m.text; render(); } }
+    else if (m.type === 'lag') { L.lagged = true; render(); }
+    else if (m.type === 'error') { const el = $('#rerr'); if (el) el.textContent = m.message; }
+    else if (m.type === 'done') L.resolve(); };
+  ws.onclose = () => L.resolve();
+  const src = ctx.createMediaStreamSource(stream); const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const ratio = ctx.sampleRate / 16000; let carry = 0;
+  proc.onaudioprocess = (e) => { if (ws.readyState !== 1) return; const x = e.inputBuffer.getChannelData(0);
+    const n = Math.floor((x.length - carry) / ratio); const out = new Int16Array(Math.max(0, n));
+    for (let i = 0; i < n; i++) { const a = Math.floor(carry + i * ratio), b = Math.min(x.length, Math.floor(carry + (i + 1) * ratio)); let sum = 0;
+      for (let j = a; j < b; j++) sum += x[j]; const v = sum / Math.max(1, b - a); out[i] = Math.max(-32768, Math.min(32767, v * 32767)); }
+    carry = carry + n * ratio - x.length; if (carry < 0) carry = 0; ws.send(out.buffer); };
+  const mute = ctx.createGain(); mute.gain.value = 0; src.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+  L.stop = async () => { proc.disconnect(); if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'stop' }));
+    box.insertAdjacentHTML('beforeend', `<div class="muted tiny">${esc(T('liveWait'))}</div>`);
+    await Promise.race([L.done, new Promise((r) => setTimeout(r, 15000))]); try { ws.close(); } catch (x) { /* */ }
+    return { lang, captions: [...L.caps.values()] }; };
+  return L;
+}
+
 async function stopRecording() {
   const rec = S.rec; if (!rec) return; S.rec = null;
+  if (rec.live) { $('#brec').disabled = true; rec.liveResult = await rec.live.stop(); }
   const stop = (x) => new Promise((res) => { if (!x) return res(null); x.r.onstop = () => res(new Blob(x.chunks, { type: x.r.mimeType || rec.mime })); x.r.stop(); x.stream.getTracks().forEach((t) => t.stop()); });
   const [micBlob, tabBlob] = await Promise.all([stop(rec.mic), stop(rec.tab)]);
   rec.ctx.close(); rec.lock?.release?.(); window.onbeforeunload = null;
@@ -378,6 +446,7 @@ function uploadMeeting({ file, mic, system, ext, meta }) {
   if (file) fd.append('file', file, file.name);
   if (mic) fd.append('mic', mic, 'mic.' + ext);
   if (system) fd.append('system', system, 'system.' + ext);
+  if (meta && meta.liveResult) fd.append('live_captions', JSON.stringify(meta.liveResult));
   $('#up').hidden = false;
   return new Promise((resolve) => {
     const x = new XMLHttpRequest(); x.open('POST', '/api/meetings');
@@ -392,7 +461,7 @@ function uploadMeeting({ file, mic, system, ext, meta }) {
 
 // ---------------- meeting detail ----------------
 async function openMeeting(id, main, menu) {
-  if (!S.detail || S.detail.meeting.id !== id) S.tab = 'minutes';
+  if (!S.detail || S.detail.meeting.id !== id) { S.tab = 'minutes'; S.tlView = ''; S.tl = {}; }
   S.menu = menu;
   try { S.detail = await api('/api/meetings/' + id); } catch (e) { location.hash = '#/library'; return; }
   renderDetail(); schedulePoll();
@@ -420,11 +489,12 @@ function renderDetail() {
       <button id="bretr" ${isBusy || !tracks.length ? 'disabled' : ''}>${esc(T('retranscribe'))}</button>
       ${d.corrections.some((c) => c.source === 'llm' && c.status === 'applied') ? `<button id="bundo">${esc(T('undoAi'))}</button>` : ''}
       <span class="spacer"></span>
-      <a class="small" href="/api/meetings/${esc(m.id)}/export/docx">Word</a><a class="small" href="/api/meetings/${esc(m.id)}/export/md">Markdown</a><a class="small" href="/api/meetings/${esc(m.id)}/export/txt">TXT</a>
+      ${['docx', 'md', 'txt'].map((f) => `<a class="small" href="/api/meetings/${esc(m.id)}/export/${f}${tlQuery()}">${f === 'docx' ? 'Word' : f === 'md' ? 'Markdown' : 'TXT'}</a>`).join('')}
       <button id="bdel" class="danger" ${isBusy ? 'disabled' : ''}>${esc(T('del'))}</button></div>
     ${tracks.length ? `<div class="player">${tracks.length > 1 ? `<select id="trk" style="width:auto">${tracks.map((t) => `<option value="${t.kind}" ${t.kind === keepSrc ? 'selected' : ''}>${esc(T(t.kind))}</option>`).join('')}</select>` : ''}
       <audio id="aud" controls preload="metadata"></audio></div>` : ''}
-    <div class="tabs">${['minutes', 'transcript', 'analysis', 'files'].map((t) => `<button data-t="${t}" class="${S.tab === t ? 'active' : ''}">${esc(T(t))}</button>`).join('')}</div>
+    ${tlBar(d)}
+    <div class="tabs">${['minutes', 'transcript', 'analysis', ...(d.live_captions ? ['liveCaps'] : []), 'files'].map((t) => `<button data-t="${t}" class="${S.tab === t ? 'active' : ''}">${esc(T(t))}</button>`).join('')}</div>
     <div id="tabbody"></div></div>`;
   if (tracks.length) {
     const a = $('#aud'); const kind = keepSrc && tracks.some((t) => t.kind === keepSrc) ? keepSrc : tracks[0].kind;
@@ -441,7 +511,61 @@ function renderDetail() {
   if ($('#bundo')) $('#bundo').onclick = async () => { await post(`/api/meetings/${m.id}/undo-ai`); refresh(); };
   $('#bdel').onclick = async () => { if (!(await confirmBox(T('confirmDel', { n: 1 })))) return;
     try { await api('/api/meetings/' + m.id, { method: 'DELETE' }); await loadList(); location.hash = '#/library'; } catch (e) { toast(e.message); } };
+  bindTlBar(d);
   renderTab();
+}
+
+// ---- translation (PRD 5.8) ----
+// S.tlView: '' (original) or 'only:<lang>' / 'bi:<lang>'; S.tl caches fetched translations by lang.
+function tlState() { const v = S.tlView || ''; const [mode, lang] = v.split(':'); return { mode: lang ? mode : '', lang: lang || '' }; }
+function tlQuery() { const t = tlState(); return t.lang ? `?lang=${encodeURIComponent(t.lang)}&mode=${t.mode === 'only' ? 'only' : 'bilingual'}` : ''; }
+function tlBar(d) {
+  const tr = d.translations || { languages: [] }; const p = tr.progress;
+  if (S.tlView && !tr.languages.some((l) => l.lang === tlState().lang)) S.tlView = '';
+  const local = d.meeting.cloud_policy === 'local_only';
+  const views = [`<option value="">${esc(T('original'))}</option>`].concat(tr.languages.flatMap((l) => [
+    `<option value="only:${l.lang}" ${S.tlView === 'only:' + l.lang ? 'selected' : ''}>${esc(T('tlOnly'))} · ${esc(langName(l.lang))}</option>`,
+    `<option value="bi:${l.lang}" ${S.tlView === 'bi:' + l.lang ? 'selected' : ''}>${esc(T('bilingual'))} · ${esc(langName(l.lang))}</option>`]));
+  const cur = tr.languages.find((l) => l.lang === tlState().lang);
+  const stale = cur ? cur.stale + (cur.total - cur.lines - cur.stale) : 0;
+  return `<div class="tlbar row">
+    ${tr.languages.length ? `<label class="small muted">${esc(T('view'))} <select id="tlview" style="width:auto">${views.join('')}</select></label>` : ''}
+    <span class="spacer"></span>
+    ${p && p.running ? `<span class="small">${esc(T('translating'))} ${esc(langName(p.lang))} ${p.total ? Math.round(100 * p.done / p.total) : 0}%</span>` : ''}
+    ${p && !p.running && p.error ? `<span class="small error">${esc(T('tlFailed'))}${esc(p.error)}</span>` : ''}
+    ${cur && stale > 0 && !(p && p.running) ? `<span class="small muted">${esc(T('tlStaleN', { n: stale }))}</span>` : ''}
+    <button id="btl" ${local || (p && p.running) || busy(d.meeting, d.progress) ? 'disabled' : ''} title="${esc(local ? T('tlLocal') : '')}">${esc(T('translate'))}…</button>
+    ${cur ? `<button class="ghost small" id="btldel" title="${esc(T('tlDelete'))}">✕</button>` : ''}</div>
+    ${local ? `<p class="muted tiny">${esc(T('tlLocal'))}</p>` : ''}`;
+}
+function bindTlBar(d) {
+  const id = d.meeting.id;
+  if ($('#tlview')) $('#tlview').onchange = async (e) => { S.tlView = e.target.value; await ensureTl(id); renderDetail(); };
+  if ($('#btl')) $('#btl').onclick = () => {
+    if (!d.llm_configured) { toast(T('tlNoKey'), 4000); return; }
+    const def = tlState().lang || localStorage.mraTl || (LI === 0 ? 'en' : 'zh');
+    modal(`<h3>${esc(T('translate'))}</h3><label class="f">${esc(T('targetLang'))}</label><select id="tll">${langOptions(def)}</select>
+      <div class="row" style="margin-top:16px"><span class="spacer"></span><button id="mc">${esc(T('cancel'))}</button><button class="primary" id="mo">${esc(T('translate'))}</button></div>`,
+    (bg, close) => { $('#mc', bg).onclick = close; $('#mo', bg).onclick = async () => { const lang = $('#tll', bg).value; localStorage.mraTl = lang; close();
+      try { await post(`/api/meetings/${id}/translate`, { lang }); S.tlView = 'bi:' + lang; delete S.tl[lang]; await refresh(); schedulePoll(); } catch (e) { toast(e.message, 5000); } }; });
+  };
+  if ($('#btldel')) $('#btldel').onclick = async () => { const lang = tlState().lang; if (!(await confirmBox(T('tlDelete') + ' · ' + langName(lang)))) return;
+    await api(`/api/meetings/${id}/translation/${lang}`, { method: 'DELETE' }); S.tlView = ''; delete S.tl[lang]; refresh(); };
+}
+async function ensureTl(id) { const { lang } = tlState(); if (!lang) return null; S.tl = S.tl || {};
+  if (!S.tl[lang] || S.tl[lang].id !== id) { S.tl[lang] = await api(`/api/meetings/${id}/translation/${lang}`); S.tl[lang].id = id; }
+  return S.tl[lang]; }
+const curTl = () => { const { lang } = tlState(); return lang && S.tl && S.tl[lang] && S.tl[lang].id === S.detail.meeting.id ? S.tl[lang] : null; };
+
+async function renderLive(body, d) {
+  body.innerHTML = `<p class="muted">…</p>`;
+  const r = await api(`/api/meetings/${d.meeting.id}/live-captions`);
+  if (!r.captions.length) { body.innerHTML = `<p class="muted">${esc(T('liveNone'))}</p>`; return; }
+  body.innerHTML = `<div class="row"><p class="muted small" style="margin:0">${esc(T('liveSaved'))}${r.lang ? ' · ' + esc(langName(r.lang)) : ''}</p><span class="spacer"></span>
+    <a class="small" href="/api/meetings/${esc(d.meeting.id)}/live-captions?fmt=txt">${esc(T('download'))} TXT</a></div>
+    <div class="card" style="padding:10px;margin-top:8px">${r.captions.map((c) => `<div class="seg live" data-start="${c.start_ms}"><div class="ts num">${fmtTs(c.start_ms)}</div>
+      <div class="txt" style="grid-column: 2 / 4">${esc(c.text)}${c.translation ? `<div class="tl">${esc(c.translation)}</div>` : ''}</div></div>`).join('')}</div>`;
+  $$('.seg .ts', body).forEach((el) => el.onclick = () => seek(+el.parentElement.dataset.start));
 }
 
 function fmtSecs(x) { x = Math.round(x); return x < 60 ? `${x}s` : `${Math.floor(x / 60)}m ${x % 60}s`; }
@@ -454,7 +578,9 @@ function timingText(t) {
 
 function renderTab() {
   const body = $('#tabbody'), d = S.detail; if (!body) return;
-  ({ minutes: renderMinutes, transcript: renderTranscript, analysis: renderAnalysis, files: renderFiles })[S.tab](body, d);
+  if (S.tab === 'liveCaps' && !d.live_captions) S.tab = 'minutes';
+  const go = () => ({ minutes: renderMinutes, transcript: renderTranscript, analysis: renderAnalysis, files: renderFiles, liveCaps: renderLive })[S.tab](body, d);
+  if (tlState().lang && !curTl()) ensureTl(d.meeting.id).then(go).catch((e) => { toast(e.message); S.tlView = ''; go(); }); else go();
 }
 
 function seek(ms) { const a = $('#aud'); if (!a) return; a.currentTime = Math.max(0, ms / 1000 - 0.3); a.play().catch(() => {}); }
@@ -471,14 +597,17 @@ function renderMinutes(body, d) {
   const s = d.summary && d.summary.minutes;
   if (!s) { body.innerHTML = `<p class="muted">${esc(T('processing'))}…</p>`; return; }
   const local = s.source !== 'cloud';
-  const sec = (title, items, fn) => items && items.length ? `<div class="card"><h3>${esc(title)}</h3><ul class="items">${items.map(fn).join('')}</ul></div>` : '';
+  const tl = curTl(); const tm = tl && tl.minutes; const mode = tlState().mode;
+  // pick(original, translated): the text to show for the current view.
+  const pick = (o, t) => !tm || t == null ? esc(o) : mode === 'only' ? esc(t || o) : `${esc(o)}${t ? `<div class="tl">${esc(t)}</div>` : ''}`;
+  const sec = (title, items, tItems, fn) => items && items.length ? `<div class="card"><h3>${esc(title)}</h3><ul class="items">${items.map((x, i) => fn(x, tItems ? tItems[i] : null)).join('')}</ul></div>` : '';
   body.innerHTML = `${local && !d.llm_configured ? `<p class="notice">${esc(T('noKey'))}</p>` : ''}
-    <p class="muted small">${esc(local ? T('localSource') : `${T('cloudSource')} · ${d.summary.model}`)}</p>
-    <div class="card"><h3>${esc(T('summary'))}</h3><div>${esc(s.summary)}</div></div>
-    ${sec(T('actions'), s.action_items, (a) => `<li>${esc(a.task)} <span class="muted small">· ${esc(T('owner'))}: ${esc(a.owner || '—')}${a.due ? ' · ' + esc(T('due')) + ': ' + esc(a.due) : ''}</span>${evLinks(a.evidence)}</li>`)}
-    ${sec(T('decisions'), s.decisions, (x) => `<li>${esc(x.text)}${evLinks(x.evidence)}</li>`)}
-    ${sec(T('risks'), s.risks, (x) => `<li>${esc(x.text)}${evLinks(x.evidence)}</li>`)}
-    ${sec(T('questions'), s.open_questions, (x) => `<li>${esc(x.text)}${evLinks(x.evidence)}</li>`)}`;
+    <p class="muted small">${esc(local ? T('localSource') : `${T('cloudSource')} · ${d.summary.model}`)}${tl && tl.minutes_stale ? ` · <span class="error">${esc(T('tlStale'))}</span>` : ''}</p>
+    <div class="card"><h3>${esc(T('summary'))}</h3><div>${pick(s.summary, tm && tm.summary)}</div></div>
+    ${sec(T('actions'), s.action_items, tm && tm.action_items, (a, t) => `<li>${pick(a.task, t && t.task)} <span class="muted small">· ${esc(T('owner'))}: ${esc(a.owner || '—')}${a.due ? ' · ' + esc(T('due')) + ': ' + esc(mode === 'only' && t && t.due ? t.due : a.due) : ''}</span>${evLinks(a.evidence)}</li>`)}
+    ${sec(T('decisions'), s.decisions, tm && tm.decisions, (x, t) => `<li>${pick(x.text, t && t.text)}${evLinks(x.evidence)}</li>`)}
+    ${sec(T('risks'), s.risks, tm && tm.risks, (x, t) => `<li>${pick(x.text, t && t.text)}${evLinks(x.evidence)}</li>`)}
+    ${sec(T('questions'), s.open_questions, tm && tm.open_questions, (x, t) => `<li>${pick(x.text, t && t.text)}${evLinks(x.evidence)}</li>`)}`;
   $$('a.ev', body).forEach((a) => a.onclick = () => jumpTo(+a.dataset.line));
 }
 
@@ -495,6 +624,13 @@ function speakerOf(d, seg) {
   return { name: seg.speaker_id || fallback, gender: sp ? sp.gender : '' };
 }
 
+function segText(s) {
+  const tl = curTl(); if (!tl) return esc(s.text_final);
+  const t = tl.lines[s.line_no]; const stale = t && t.stale ? ` <span class="tiny error">${esc(T('tlStale'))}</span>` : '';
+  if (tlState().mode === 'only') return t ? esc(t.text) + stale : `${esc(s.text_final)} <span class="tiny muted">${esc(T('tlMissing'))}</span>`;
+  return `${esc(s.text_final)}${t ? `<div class="tl">${esc(t.text)}${stale}</div>` : ''}`;
+}
+
 function renderTranscript(body, d) {
   if (!d.segments.length) { body.innerHTML = `<p class="muted">${esc(T('processing'))}…</p>`; return; }
   const canPlay = !!$('#aud');
@@ -502,7 +638,7 @@ function renderTranscript(body, d) {
     const sp = speakerOf(d, s); const g = sp.gender ? ` title="${esc(T(sp.gender))}"` : ''; const edited = s.text_final !== s.text_raw;
     return `<div class="seg" id="${lineId(s.line_no)}" data-id="${s.id}" data-start="${s.start_ms}"><div class="ts num">${fmtTs(s.start_ms)}</div>
       <div class="spk ${esc(sp.gender)}" data-name="${esc(sp.name)}"${g}>${sp.gender === 'male' ? '♂ ' : sp.gender === 'female' ? '♀ ' : ''}${esc(sp.name)}</div>
-      <div class="txt${edited ? ' edited' : ''}"${edited ? ` title="${esc(T('edited'))} ${esc(s.text_raw)}"` : ''}>${esc(s.text_final)}</div>
+      <div class="txt${edited ? ' edited' : ''}"${edited ? ` title="${esc(T('edited'))} ${esc(s.text_raw)}"` : ''}>${segText(s)}</div>
       <button class="edit" title="✎">✎</button></div>`; }).join('')}</div>`;
   $$('.seg .ts', body).forEach((el) => el.onclick = () => seek(+el.parentElement.dataset.start));
   $$('.spk', body).forEach((el) => el.onclick = async () => {
@@ -542,7 +678,9 @@ function renderFiles(body, d) {
       <dt>${esc(T('transcriptText'))}</dt><dd class="num">${fmtSize(st.transcript)}</dd><dd></dd>
       <dt>${esc(T('minutesData'))}</dt><dd class="num">${fmtSize(st.minutes)}</dd><dd></dd>
       <dt>${esc(T('correctionsData'))}</dt><dd class="num">${fmtSize(st.corrections)}</dd><dd></dd>
-      <dt><b>${esc(T('total'))}</b></dt><dd class="num"><b>${fmtSize(textTotal + st.audio_total)}</b></dd><dd></dd></dl></div>
+      ${d.translations_bytes ? `<dt>${esc(T('translations'))} (${esc((d.translations.languages || []).map((l) => langName(l.lang)).join(', '))})</dt><dd class="num">${fmtSize(d.translations_bytes)}</dd><dd></dd>` : ''}
+      ${d.live_bytes ? `<dt>${esc(T('liveCaps'))}</dt><dd class="num">${fmtSize(d.live_bytes)}</dd><dd></dd>` : ''}
+      <dt><b>${esc(T('total'))}</b></dt><dd class="num"><b>${fmtSize(textTotal + st.audio_total + (d.translations_bytes || 0) + (d.live_bytes || 0))}</b></dd><dd></dd></dl></div>
     <div class="card"><h3>${esc(T('exportsSize'))}</h3><dl class="sizes">
       ${[['docx', 'Word (.docx)'], ['md', 'Markdown (.md)'], ['txt', 'TXT (.txt)']].map(([f, n]) => `<dt>${n}</dt><dd class="num">${fmtSize(ex[f] || 0)}</dd>
         <dd><a href="/api/meetings/${esc(m.id)}/export/${f}">${esc(T('download'))}</a></dd>`).join('')}</dl></div>`;

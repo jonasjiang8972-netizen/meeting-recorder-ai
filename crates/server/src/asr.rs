@@ -208,6 +208,12 @@ pub mod local {
             Ok(Self { hub })
         }
 
+        /// One short speech segment (live captions): text and language.
+        pub fn recognize(&self, samples: &[f32]) -> Result<(String, String)> {
+            let r = self.hub.transcribe(samples, None)?;
+            Ok((r.text.trim().to_string(), r.lang))
+        }
+
         pub fn installed(&self) -> Vec<String> {
             self.hub.installed_packs()
         }

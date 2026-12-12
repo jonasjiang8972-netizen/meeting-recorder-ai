@@ -141,3 +141,9 @@ label.f { display: block; margin: 12px 0 4px; font-size: 13px; color: var(--mute
 .error { color: var(--danger); }
 .notice { background: var(--accent-weak); border-radius: 10px; padding: 10px 14px; font-size: 14px; margin-bottom: 14px; }
 .switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+/* translation & live captions */
+.tl { color: var(--muted); font-size: .94em; margin-top: 2px; border-left: 2px solid var(--line); padding-left: 8px; }
+.tlbar { margin: 14px 0 2px; gap: 10px; }
+.caps { margin-top: 14px; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; background: var(--panel); }
+.caps .cap { margin: 6px 0; }
+.caps .ts { font-size: 12px; color: var(--muted); margin-right: 6px; }

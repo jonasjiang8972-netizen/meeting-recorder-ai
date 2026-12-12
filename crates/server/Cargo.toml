@@ -24,7 +24,7 @@ tracing.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 reqwest = { workspace = true, features = ["multipart"] }
-axum = { version = "0.8", features = ["multipart"] }
+axum = { version = "0.8", features = ["multipart", "ws"] }
 tower-http = { version = "0.6", features = ["limit", "trace", "fs"] }
 tower = { version = "0.5", features = ["util"] }
 zip = { version = "8", default-features = false, features = ["deflate"] }

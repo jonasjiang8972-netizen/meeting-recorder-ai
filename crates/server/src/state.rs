@@ -24,6 +24,7 @@ pub struct AppState {
     pub db: Arc<Mutex<Db>>,
     pub jobs: mpsc::UnboundedSender<String>,
     pub progress: Mutex<HashMap<String, JobProgress>>,
+    pub translating: Mutex<HashMap<String, crate::translate::TlProgress>>,
     #[cfg(feature = "local-asr")]
     pub asr_cache: Mutex<Option<Arc<crate::asr::local::LocalAsr>>>,
 }
@@ -55,6 +56,8 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 
 pub fn init_server_tables(db: &Db) -> Result<()> {
     db.conn.execute_batch(SERVER_SCHEMA)?;
+    db.conn.execute_batch(crate::translate::SCHEMA)?;
+    db.conn.execute_batch(crate::live::SCHEMA)?;
     // Additive columns for servers deployed before they existed.
     let cols: Vec<String> = db
         .conn
@@ -172,7 +175,7 @@ impl AppState {
     }
 
     pub fn is_busy(&self, id: &str) -> bool {
-        self.progress.lock().unwrap().contains_key(id)
+        self.progress.lock().unwrap().contains_key(id) || self.translating.lock().unwrap().get(id).is_some_and(|p| p.running)
     }
 
     pub fn cloud_asr_settings(&self) -> CloudAsrConfig {

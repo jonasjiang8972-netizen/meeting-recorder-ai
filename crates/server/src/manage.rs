@@ -56,6 +56,8 @@ pub fn delete_meeting(state: &Shared, id: &str) -> R<()> {
         db.delete_meeting(id)?;
         db.conn.execute("DELETE FROM web_speakers WHERE meeting_id=?1", [id])?;
         db.conn.execute("DELETE FROM web_meta WHERE meeting_id=?1", [id])?;
+        crate::translate::clear(&db.conn, id)?;
+        crate::live::clear(&db.conn, id)?;
         db.conn.execute("DELETE FROM settings WHERE key=?1", [format!("analysis:{id}")])?;
         m.folder
     };
@@ -107,6 +109,7 @@ pub fn retranscribe(state: &Shared, id: &str) -> R<()> {
         tx.execute("DELETE FROM jobs WHERE meeting_id=?1", [id])?;
         tx.execute("DELETE FROM chunk_jobs WHERE meeting_id=?1", [id])?;
         tx.execute("DELETE FROM web_speakers WHERE meeting_id=?1", [id])?;
+        crate::translate::clear(&tx, id)?;
         tx.execute("DELETE FROM settings WHERE key=?1", [format!("analysis:{id}")])?;
         tx.execute("UPDATE web_meta SET error='' WHERE meeting_id=?1", [id])?;
         tx.execute("UPDATE meetings SET status='transcribing' WHERE id=?1", [id])?;
@@ -232,6 +235,10 @@ pub async fn batch(State(state): State<Shared>, Json(b): Json<Batch>) -> R<Json<
 
 #[derive(Deserialize)]
 pub struct ZipQ {
+    #[serde(default)]
+    lang: String,
+    #[serde(default)]
+    mode: String,
     ids: String,
     #[serde(default = "default_fmts")]
     fmt: String,
@@ -242,7 +249,6 @@ fn default_fmts() -> String {
 
 /// Several meetings as one zip, one folder per meeting.
 pub async fn export_zip(State(state): State<Shared>, Query(q): Query<ZipQ>) -> R<Response> {
-    let ui = state.ui_lang();
     let fmts: Vec<&str> = q.fmt.split(',').filter(|f| matches!(*f, "md" | "txt" | "docx")).collect();
     if fmts.is_empty() {
         return Err(bad("fmt must list md, txt or docx"));
@@ -252,29 +258,28 @@ pub async fn export_zip(State(state): State<Shared>, Query(q): Query<ZipQ>) -> R
     {
         let mut zw = zip::ZipWriter::new(&mut buf);
         let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        let db = state.db.lock().unwrap();
         let mut used = std::collections::HashSet::new();
         for id in ids {
-            let Some(m) = db.get_meeting(id)? else { continue };
-            let segs = db.segments(id)?;
-            let mins = db.latest_summary(id)?.map(|x| x.3).unwrap_or_default();
-            let mut name = export::archive_name(&m);
-            if !used.insert(name.clone()) {
-                name = format!("{name}_{}", &m.id[..8.min(m.id.len())]);
+            let Some(m) = state.db.lock().unwrap().get_meeting(id)? else { continue };
+            let mut dir = export::archive_name(&m);
+            if !used.insert(dir.clone()) {
+                dir = format!("{dir}_{}", &m.id[..8.min(m.id.len())]);
             }
+            let plain = crate::api::ExportQ::default();
+            let tl = crate::api::ExportQ { lang: q.lang.clone(), mode: q.mode.clone() };
+            // With a language: the original plus, where one exists, the translation.
+            let has_tl = !q.lang.is_empty() && !crate::translate::for_export(&state, id, &q.lang)?.0.is_empty();
             for f in &fmts {
-                let bytes = match *f {
-                    "md" => {
-                        let mut s = export::minutes_markdown(&m, &mins, ui)?;
-                        s.push_str("\n---\n\n");
-                        s.push_str(&export::transcript_text(&segs, ui));
-                        s.into_bytes()
-                    }
-                    "txt" => export::transcript_text(&segs, ui).into_bytes(),
-                    _ => export::minutes_docx(&m, &mins, &segs, ui)?,
-                };
-                zw.start_file(format!("{name}/{name}.{f}"), opt)?;
-                zw.write_all(&bytes)?;
+                for eq in [Some(&plain), has_tl.then_some(&tl)].into_iter().flatten() {
+                    let (bytes, _, ext, name) = crate::api::render_export(&state, id, f, eq)?;
+                    zw.start_file(format!("{dir}/{name}.{ext}"), opt)?;
+                    zw.write_all(&bytes)?;
+                }
+            }
+            let caps = crate::live::txt(&state, id)?;
+            if !caps.is_empty() {
+                zw.start_file(format!("{dir}/{dir}_live.txt"), opt)?;
+                zw.write_all(caps.as_bytes())?;
             }
         }
         zw.finish()?;
