@@ -17,4 +17,5 @@ pub mod model;
 pub mod pipeline;
 pub mod redact;
 pub mod refine;
+pub mod storage;
 pub mod summarize;

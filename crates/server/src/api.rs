@@ -19,6 +19,12 @@ use tokio::io::AsyncWriteExt;
 
 pub struct ApiError(StatusCode, String);
 
+impl ApiError {
+    pub fn message(&self) -> String {
+        self.1.clone()
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (self.0, Json(json!({ "error": self.1 }))).into_response()
@@ -31,14 +37,14 @@ impl<E: std::fmt::Display> From<E> for ApiError {
     }
 }
 
-fn bad(msg: impl Into<String>) -> ApiError {
+pub fn bad(msg: impl Into<String>) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
-fn not_found() -> ApiError {
+pub fn not_found() -> ApiError {
     ApiError(StatusCode::NOT_FOUND, "not found".into())
 }
 
-type R<T> = Result<T, ApiError>;
+pub type R<T> = Result<T, ApiError>;
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
@@ -53,6 +59,15 @@ pub fn router(state: Shared) -> Router {
         .route("/api/meetings/{id}/reprocess", post(reprocess))
         .route("/api/meetings/{id}/undo-ai", post(undo_ai))
         .route("/api/meetings/{id}/export/{fmt}", get(export_meeting))
+        .route("/api/meetings/{id}/audio/{kind}", get(crate::manage::audio))
+        .route("/api/meetings/{id}/audio", axum::routing::delete(crate::manage::delete_audio_one))
+        .route("/api/meetings/{id}/segments/{seg}", put(crate::manage::edit_segment))
+        .route("/api/meetings/{id}/retranscribe", post(crate::manage::retranscribe_one))
+        .route("/api/batch", post(crate::manage::batch))
+        .route("/api/export.zip", get(crate::manage::export_zip))
+        .route("/api/storage", get(crate::manage::storage_overview))
+        .route("/api/storage/cleanup", post(crate::manage::cleanup))
+        .route("/api/prefs", put(crate::manage::put_prefs))
         .route("/api/search", get(search))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/settings/test-llm", post(test_llm))
@@ -171,16 +186,39 @@ async fn me(State(state): State<Shared>, headers: HeaderMap) -> Json<Value> {
 // ---------------- meetings ----------------
 
 async fn list_meetings(State(state): State<Shared>) -> R<Json<Value>> {
+    let ui = state.ui_lang();
     let db = state.db.lock().unwrap();
-    let ms = db.list_meetings(500, 0)?;
-    let prog = state.progress.lock().unwrap();
-    let out: Vec<Value> = ms
-        .into_iter()
-        .map(|m| {
-            let p = prog.get(&m.id);
-            json!({"meeting": m, "progress": p})
-        })
-        .collect();
+    let ms = db.list_meetings(100_000, 0)?;
+    let prog = state.progress.lock().unwrap().clone();
+    let mut meta: std::collections::HashMap<String, (String, String, String)> = std::collections::HashMap::new();
+    {
+        let mut st = db.conn.prepare("SELECT meeting_id,language,tags,error FROM web_meta")?;
+        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))? {
+            let (k, v) = r?;
+            meta.insert(k, v);
+        }
+    }
+    let mut counts: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
+    {
+        let mut st = db.conn.prepare(
+            "SELECT meeting_id, COUNT(*), COUNT(DISTINCT speaker_id) FROM segments GROUP BY meeting_id",
+        )?;
+        for r in st.query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))? {
+            let (k, v) = r?;
+            counts.insert(k, v);
+        }
+    }
+    let mut out = Vec::with_capacity(ms.len());
+    for m in ms {
+        let (language, tags, error) = meta.get(&m.id).cloned().unwrap_or_default();
+        let tags: Value = serde_json::from_str(&tags).unwrap_or(json!([]));
+        let (lines, speakers) = counts.get(&m.id).cloned().unwrap_or((0, 0));
+        let st = mra_core::storage::meeting_storage(&db, &m.id, ui, false)?;
+        out.push(json!({
+            "meeting": m, "progress": prog.get(&m.id), "language": language, "tags": tags, "error": error,
+            "lines": lines, "speakers": speakers, "storage": st, "size": st.total(),
+        }));
+    }
     Ok(Json(json!(out)))
 }
 
@@ -294,13 +332,20 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
         .query_row("SELECT language,error FROM web_meta WHERE meeting_id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?)))
         .unwrap_or_default();
     let corrections = db.corrections(&id)?;
+    let storage = mra_core::storage::meeting_storage(&db, &id, state.ui_lang(), true)?;
+    let tags: Value = db
+        .conn
+        .query_row("SELECT tags FROM web_meta WHERE meeting_id=?1", [&id], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(json!([]));
     let (tin, tout, cost) = db.usage(&id)?;
     let progress = state.progress.lock().unwrap().get(&id).cloned();
     Ok(Json(json!({
         "meeting": m, "segments": segments, "summary": summary, "analysis": analysis, "speakers": speakers,
         "language": language, "error": error, "corrections": corrections, "progress": progress,
         "usage": {"tokens_in": tin, "tokens_out": tout, "cost_usd": cost},
-        "llm_configured": llm_configured,
+        "llm_configured": llm_configured, "storage": storage, "tags": tags,
     })))
 }
 
@@ -308,6 +353,7 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
 struct PatchMeeting {
     title: Option<String>,
     cloud_policy: Option<CloudPolicy>,
+    tags: Option<Vec<String>>,
 }
 
 async fn patch_meeting(State(state): State<Shared>, Path(id): Path<String>, Json(p): Json<PatchMeeting>) -> R<Json<Value>> {
@@ -320,27 +366,15 @@ async fn patch_meeting(State(state): State<Shared>, Path(id): Path<String>, Json
         m.cloud_policy = c;
     }
     db.update_meeting(&m)?;
+    drop(db);
+    if let Some(t) = p.tags {
+        crate::manage::set_tags(&state, &id, &t)?;
+    }
     Ok(Json(json!({"ok": true})))
 }
 
 async fn delete_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<Json<Value>> {
-    let folder = {
-        let db = state.db.lock().unwrap();
-        let m = db.get_meeting(&id)?.ok_or_else(not_found)?;
-        if matches!(m.status, MeetingStatus::Transcribing) && state.progress.lock().unwrap().contains_key(&id) {
-            return Err(bad("meeting is being processed; try again when it finishes"));
-        }
-        db.delete_meeting(&id)?;
-        db.conn.execute("DELETE FROM web_speakers WHERE meeting_id=?1", [&id])?;
-        db.conn.execute("DELETE FROM web_meta WHERE meeting_id=?1", [&id])?;
-        db.conn.execute("DELETE FROM settings WHERE key=?1", [format!("analysis:{id}")])?;
-        m.folder
-    };
-    let audio_root = state.cfg.audio_dir();
-    let p = std::path::PathBuf::from(folder);
-    if p.starts_with(&audio_root) && p != audio_root {
-        let _ = tokio::fs::remove_dir_all(p).await;
-    }
+    crate::manage::delete_meeting(&state, &id)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -375,23 +409,7 @@ async fn rename_speaker(State(state): State<Shared>, Path(id): Path<String>, Jso
 
 /// Re-runs analysis and minutes (e.g. after adding an API key or renaming speakers).
 async fn reprocess(State(state): State<Shared>, Path(id): Path<String>) -> R<Json<Value>> {
-    {
-        let db = state.db.lock().unwrap();
-        let m = db.get_meeting(&id)?.ok_or_else(not_found)?;
-        if state.progress.lock().unwrap().contains_key(&id) {
-            return Err(bad("already processing"));
-        }
-        if db.segments(&id)?.is_empty() && db.tracks(&id)?.iter().all(|t| !std::path::Path::new(&t.1).exists()) {
-            return Err(bad("no transcript and no audio to process"));
-        }
-        for st in ["summarize_map", "summarize_reduce", "summarize"] {
-            db.clear_stage(&id, st)?;
-        }
-        db.conn.execute("DELETE FROM summaries WHERE meeting_id=?1", [&id])?;
-        db.update_meeting_status(&id, if m.status == MeetingStatus::Failed && db.segments(&id)?.is_empty() { MeetingStatus::Transcribing } else { MeetingStatus::Summarizing })?;
-    }
-    state.set_progress(&id, "queued", 0, 1);
-    state.jobs.send(id)?;
+    crate::manage::regenerate(&state, &id)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -458,7 +476,7 @@ async fn get_settings(State(state): State<Shared>) -> R<Json<Value>> {
         "cloud_asr": {"base_url": a.base_url, "model": a.model, "language": a.language, "api_key": mask_key(&a.api_key)},
         "presets": presets.iter().map(|p| json!({"id": p.id, "name": p.name, "base_url": p.base_url,
                    "refine_model": p.refine_model, "summary_model": p.summary_model})).collect::<Vec<_>>(),
-        "asr": state.asr_name(),
+        "asr": state.asr_name(), "prefs": state.prefs(),
     })))
 }
 

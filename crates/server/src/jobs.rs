@@ -256,13 +256,44 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     tx.execute("UPDATE meetings SET duration_ms=?2 WHERE id=?1", params![id, duration_ms])?;
     tx.commit()?;
 
-    if !state.cfg.keep_audio {
-        for (_, path, _) in db.tracks(id)? {
-            let _ = std::fs::remove_file(&path);
+    let tracks = db.tracks(id)?;
+    drop(db);
+    store_audio(state, id, &tracks).await;
+    Ok(())
+}
+
+/// After transcription: keep a compact Opus copy (playback, re-transcription)
+/// or delete the audio, per the "keep audio" preference. Failures only log:
+/// the transcript is already saved.
+async fn store_audio(state: &Shared, id: &str, tracks: &[(TrackKind, String, u32)]) {
+    let prefs = state.prefs();
+    for (kind, path, _) in tracks {
+        let p = std::path::Path::new(path);
+        if !p.is_file() {
+            continue;
+        }
+        if !prefs.keep_audio {
+            let _ = std::fs::remove_file(p);
+            continue;
+        }
+        if path.ends_with(".opus.ogg") {
+            continue;
+        }
+        let out = p.with_file_name(format!("{}.opus.ogg", kind.as_str()));
+        match audio::to_opus(p, &out, prefs.audio_kbps).await {
+            Ok(()) => {
+                let db = state.db.lock().unwrap();
+                let ok = db.conn.execute(
+                    "UPDATE tracks SET file_path=?3, codec='opus' WHERE meeting_id=?1 AND file_path=?2",
+                    params![id, path, out.to_string_lossy()],
+                );
+                if ok.is_ok() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+            Err(e) => tracing::warn!(meeting = %id, "audio compression failed, keeping original: {e:#}"),
         }
     }
-    drop(db);
-    Ok(())
 }
 
 fn meaningful_chars(t: &str) -> usize {

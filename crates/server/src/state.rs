@@ -55,7 +55,41 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 
 pub fn init_server_tables(db: &Db) -> Result<()> {
     db.conn.execute_batch(SERVER_SCHEMA)?;
+    // Additive columns for servers deployed before they existed.
+    let cols: Vec<String> = db
+        .conn
+        .prepare("SELECT name FROM pragma_table_info('web_meta')")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if !cols.iter().any(|c| c == "tags") {
+        db.conn.execute_batch("ALTER TABLE web_meta ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")?;
+    }
     Ok(())
+}
+
+/// Server preferences set in the web UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Prefs {
+    /// Keep a compressed copy of the audio after transcription (for playback
+    /// and re-transcription). Off = only text is kept.
+    #[serde(default = "yes")]
+    pub keep_audio: bool,
+    /// Opus bitrate for the kept copy. 24 kbps mono ≈ 11 MB per hour.
+    #[serde(default = "default_kbps")]
+    pub audio_kbps: u32,
+}
+
+fn yes() -> bool {
+    true
+}
+fn default_kbps() -> u32 {
+    24
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self { keep_audio: true, audio_kbps: 24 }
+    }
 }
 
 /// LLM (BYOK) settings. The key stays on this server and is only sent to the
@@ -120,6 +154,21 @@ impl AppState {
             s.refine_model = s.summary_model.clone();
         }
         s
+    }
+
+    pub fn prefs(&self) -> Prefs {
+        self.db
+            .lock()
+            .unwrap()
+            .get_setting("web:prefs")
+            .ok()
+            .flatten()
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.progress.lock().unwrap().contains_key(id)
     }
 
     pub fn cloud_asr_settings(&self) -> CloudAsrConfig {

@@ -44,7 +44,6 @@ MRA_DIARIZATION=on
 MRA_UI_LANG=$MRA_UI_LANG
 MRA_REGION=$REGION
 MRA_MODEL_MIRROR=$MRA_MODEL_MIRROR
-MRA_KEEP_AUDIO=off
 MRA_IMAGE=$IMAGE
 # Optional, see https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/blob/claude/project-thread-oxvggi/deploy/.env.example
 ENV

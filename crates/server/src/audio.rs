@@ -22,6 +22,27 @@ pub async fn decode_16k_mono(path: &Path) -> Result<Vec<f32>> {
     Ok(out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
 }
 
+/// Re-encodes to mono Opus in Ogg (speech-tuned, ~11 MB per hour at 24 kbps).
+pub async fn to_opus(input: &Path, output: &Path, kbps: u32) -> Result<()> {
+    let tmp = output.with_extension("part");
+    let out = tokio::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(input)
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-application", "voip", "-b:a"])
+        .arg(format!("{}k", kbps.clamp(8, 64)))
+        .args(["-f", "ogg"])
+        .arg(&tmp)
+        .output()
+        .await
+        .context("ffmpeg not found")?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        bail!("ffmpeg failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    std::fs::rename(&tmp, output)?;
+    Ok(())
+}
+
 /// 16-bit PCM WAV, the most widely accepted upload format for cloud ASR.
 pub fn wav_bytes(samples: &[f32], sr: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;

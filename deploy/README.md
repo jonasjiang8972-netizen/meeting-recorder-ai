@@ -95,7 +95,7 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 ## 隐私与数据
 
 - 音频会离开会议所在的电脑，上传到你的服务器。这是和桌面版最大的区别。
-- 默认转写完就删除音频，只保留文字（`MRA_KEEP_AUDIO=off`）。数据在 `deploy/data/meetings.sqlite`。
+- 音频默认转写后压缩成 Opus（24 kbps，约 11 MB/小时）保留，用于回放和重新转写。在“存储空间”页可以关掉保留、改码率、按时间批量删除旧音频。数据在 `deploy/data/`（`meetings.sqlite` 和 `audio/`）。
 - 每场会议可以选“仅本地”（不调用任何大模型），默认允许用你的 Key。
 - 发给大模型的只有文字；`MRA_ASR=cloud` 时音频会发给你配置的 ASR 服务商。
 - API Key 存在服务器的 SQLite 里（界面只显示末 4 位），也可以用环境变量 `MRA_LLM_API_KEY` 传入。
@@ -113,7 +113,6 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 | `MRA_UI_LANG` | `zh` | 界面、说话人标签和纪要的语言：`zh` / `ja` / `en` |
 | `MRA_MAX_MINUTES` | lite 120 / full 480 | 单场录音上限 |
 | `MRA_THREADS` | lite 1 / full 核数（最多 8） | 转写和说话人分离用的线程数 |
-| `MRA_KEEP_AUDIO` | `off` | 转写后是否保留音频 |
 
 ## 接口
 
@@ -126,3 +125,9 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 - 浏览器录“会议标签页声音”只在 Chrome / Edge 桌面版可用（共享时勾选“分享标签页音频”）；Safari 和手机浏览器只能录麦克风。
 - 处理完成前不支持实时字幕。
 - 行业词库、纪要模板还没有网页入口（核心库已支持）。
+
+## 管理与存储
+
+- **会议库**：搜索（标题、转写、纪要、标签）、按状态/标签/语言/有无音频筛选、按时间/时长/占用/标题排序；勾选后可批量加减标签、打包导出（Word/Markdown/TXT 的 zip）、重新生成纪要、重新转写、删除音频、删除会议。
+- **会议详情**：改标题和标签、回放音频（点时间戳跳转，播放时高亮当前句）、逐句修改转写、改说话人名称；“文件与占用”页列出音频、转写、纪要和各导出格式的大小。
+- **存储空间**：会议数、录音小时、应用占用、磁盘剩余；音频/转写/纪要/数据库/模型的占比；全部导出后的大小；占用最大的会议；按天数清理旧音频、清理失败会议（先预览再执行）。

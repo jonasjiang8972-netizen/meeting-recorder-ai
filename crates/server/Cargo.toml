@@ -25,7 +25,9 @@ chrono.workspace = true
 uuid.workspace = true
 reqwest = { workspace = true, features = ["multipart"] }
 axum = { version = "0.8", features = ["multipart"] }
-tower-http = { version = "0.6", features = ["limit", "trace"] }
+tower-http = { version = "0.6", features = ["limit", "trace", "fs"] }
+tower = { version = "0.5", features = ["util"] }
+zip = { version = "8", default-features = false, features = ["deflate"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["static"], optional = true }
 mra-asr = { path = "../asr", optional = true }

@@ -37,8 +37,6 @@ pub struct Config {
     pub max_upload_mb: usize,
     /// Longest accepted recording; protects a small VPS from a 10-hour upload.
     pub max_minutes: u32,
-    /// Keep decoded audio files after processing (otherwise only the transcript is kept).
-    pub keep_audio: bool,
     /// UI / prompt language default: zh, ja, en.
     pub ui_lang: String,
     pub region: String,
@@ -88,7 +86,6 @@ impl Config {
             .clamp(0.05, 1.0),
             max_upload_mb: env("MRA_MAX_UPLOAD_MB", "500").parse().unwrap_or(500),
             max_minutes: env("MRA_MAX_MINUTES", default_max_min).parse().unwrap_or(180),
-            keep_audio: env("MRA_KEEP_AUDIO", "off") == "on",
             ui_lang: env("MRA_UI_LANG", "zh"),
             region: env("MRA_REGION", "cn"),
         }

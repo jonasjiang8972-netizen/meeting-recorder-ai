@@ -10,6 +10,7 @@ mod audio;
 mod config;
 mod diarize;
 mod jobs;
+mod manage;
 mod state;
 
 use anyhow::Result;
