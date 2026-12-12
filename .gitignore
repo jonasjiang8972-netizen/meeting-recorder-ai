@@ -1,0 +1,7 @@
+/target
+node_modules/
+ui/dist/
+src-tauri/gen/
+*.onnx
+*.tar.bz2
+.DS_Store

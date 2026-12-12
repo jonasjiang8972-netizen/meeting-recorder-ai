@@ -1,0 +1,665 @@
+//! SQLite storage (architecture PRD section 6). One meeting = one `meetings`
+//! row + one folder on disk. Transcript and minutes are indexed with FTS5.
+
+use crate::model::*;
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::path::Path;
+
+pub struct Db {
+    pub conn: Connection,
+}
+
+const SCHEMA: &str = r#"
+PRAGMA journal_mode = WAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS meetings (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    domain_id TEXT,
+    template_id TEXT,
+    cloud_policy TEXT NOT NULL DEFAULT 'local_only',
+    status TEXT NOT NULL,
+    folder TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_meetings_started ON meetings(started_at DESC);
+
+CREATE TABLE IF NOT EXISTS tracks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    codec TEXT NOT NULL,
+    sample_rate INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS segments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    line_no INTEGER NOT NULL,
+    track_kind TEXT NOT NULL,
+    speaker_id TEXT,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    lang TEXT NOT NULL DEFAULT '',
+    text_raw TEXT NOT NULL,
+    text_final TEXT NOT NULL,
+    asr_engine TEXT NOT NULL DEFAULT '',
+    UNIQUE(meeting_id, line_no)
+);
+
+CREATE TABLE IF NOT EXISTS corrections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    segment_id INTEGER NOT NULL REFERENCES segments(id) ON DELETE CASCADE,
+    from_text TEXT NOT NULL,
+    to_text TEXT NOT NULL,
+    source TEXT NOT NULL,
+    term_id TEXT,
+    status TEXT NOT NULL DEFAULT 'applied'
+);
+
+CREATE TABLE IF NOT EXISTS summaries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    provider TEXT NOT NULL,
+    model TEXT NOT NULL,
+    json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS action_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    task TEXT NOT NULL,
+    owner TEXT NOT NULL,
+    due_date TEXT NOT NULL DEFAULT '',
+    evidence_lines TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS domains (
+    id TEXT PRIMARY KEY,
+    name_zh TEXT NOT NULL,
+    name_ja TEXT NOT NULL,
+    builtin INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS terms (
+    id TEXT PRIMARY KEY,
+    domain_id TEXT NOT NULL,
+    term TEXT NOT NULL,
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    lang TEXT NOT NULL DEFAULT '',
+    weight REAL NOT NULL DEFAULT 1.0,
+    note TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT 'import',
+    source_url TEXT NOT NULL DEFAULT '',
+    from_meeting_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_terms_domain ON terms(domain_id);
+
+CREATE TABLE IF NOT EXISTS templates (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    lang TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    output_schema_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    keychain_ref TEXT NOT NULL,
+    refine_model TEXT NOT NULL,
+    summary_model TEXT NOT NULL,
+    caps_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS jobs (
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (meeting_id, stage)
+);
+
+CREATE TABLE IF NOT EXISTS chunk_jobs (
+    meeting_id TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL,
+    chunk_index INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    result_json TEXT,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (meeting_id, stage, chunk_index)
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
+    meeting_id UNINDEXED, kind UNINDEXED, body, tokenize = 'trigram'
+);
+"#;
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path).with_context(|| format!("open db {}", path.display()))?;
+        Self::init(conn)
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?)
+    }
+
+    fn init(conn: Connection) -> Result<Self> {
+        conn.execute_batch(SCHEMA)?;
+        Ok(Self { conn })
+    }
+
+    // ---------- settings ----------
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0))
+            .optional()?)
+    }
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // ---------- meetings ----------
+    pub fn insert_meeting(&self, m: &Meeting) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO meetings(id,title,started_at,duration_ms,domain_id,template_id,cloud_policy,status,folder)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                m.id,
+                m.title,
+                m.started_at,
+                m.duration_ms,
+                m.domain_id,
+                m.template_id,
+                m.cloud_policy.as_str(),
+                m.status.as_str(),
+                m.folder
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn row_to_meeting(r: &rusqlite::Row) -> rusqlite::Result<Meeting> {
+        Ok(Meeting {
+            id: r.get(0)?,
+            title: r.get(1)?,
+            started_at: r.get(2)?,
+            duration_ms: r.get(3)?,
+            domain_id: r.get(4)?,
+            template_id: r.get(5)?,
+            cloud_policy: CloudPolicy::parse(&r.get::<_, String>(6)?),
+            status: MeetingStatus::parse(&r.get::<_, String>(7)?),
+            folder: r.get(8)?,
+        })
+    }
+
+    pub fn get_meeting(&self, id: &str) -> Result<Option<Meeting>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id,title,started_at,duration_ms,domain_id,template_id,cloud_policy,status,folder FROM meetings WHERE id=?1",
+                [id],
+                Self::row_to_meeting,
+            )
+            .optional()?)
+    }
+
+    /// Newest first (F-44).
+    pub fn list_meetings(&self, limit: i64, offset: i64) -> Result<Vec<Meeting>> {
+        let mut st = self.conn.prepare(
+            "SELECT id,title,started_at,duration_ms,domain_id,template_id,cloud_policy,status,folder
+             FROM meetings ORDER BY started_at DESC LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = st.query_map(params![limit, offset], Self::row_to_meeting)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn update_meeting_status(&self, id: &str, status: MeetingStatus) -> Result<()> {
+        self.conn
+            .execute("UPDATE meetings SET status=?2 WHERE id=?1", params![id, status.as_str()])?;
+        Ok(())
+    }
+
+    pub fn update_meeting(&self, m: &Meeting) -> Result<()> {
+        self.conn.execute(
+            "UPDATE meetings SET title=?2,duration_ms=?3,domain_id=?4,template_id=?5,cloud_policy=?6,status=?7 WHERE id=?1",
+            params![
+                m.id,
+                m.title,
+                m.duration_ms,
+                m.domain_id,
+                m.template_id,
+                m.cloud_policy.as_str(),
+                m.status.as_str()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// F-46: removes every row; the caller deletes the folder on disk.
+    pub fn delete_meeting(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM fts WHERE meeting_id=?1", [id])?;
+        self.conn.execute("DELETE FROM meetings WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn add_track(&self, meeting_id: &str, kind: TrackKind, path: &str, codec: &str, sr: u32) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO tracks(meeting_id,kind,file_path,codec,sample_rate) VALUES(?1,?2,?3,?4,?5)",
+            params![meeting_id, kind.as_str(), path, codec, sr],
+        )?;
+        Ok(())
+    }
+
+    pub fn tracks(&self, meeting_id: &str) -> Result<Vec<(TrackKind, String, u32)>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT kind,file_path,sample_rate FROM tracks WHERE meeting_id=?1")?;
+        let rows = st.query_map([meeting_id], |r| {
+            Ok((
+                TrackKind::parse(&r.get::<_, String>(0)?).unwrap_or(TrackKind::Mic),
+                r.get(1)?,
+                r.get(2)?,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // ---------- segments ----------
+    pub fn next_line_no(&self, meeting_id: &str) -> Result<i64> {
+        let n: Option<i64> = self.conn.query_row(
+            "SELECT MAX(line_no) FROM segments WHERE meeting_id=?1",
+            [meeting_id],
+            |r| r.get(0),
+        )?;
+        Ok(n.unwrap_or(0) + 1)
+    }
+
+    /// Inserts a segment, assigning the next line number. Returns the stored row.
+    pub fn insert_segment(&self, s: &Segment) -> Result<Segment> {
+        let line_no = self.next_line_no(&s.meeting_id)?;
+        self.conn.execute(
+            "INSERT INTO segments(meeting_id,line_no,track_kind,speaker_id,start_ms,end_ms,lang,text_raw,text_final,asr_engine)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![
+                s.meeting_id,
+                line_no,
+                s.track_kind.as_str(),
+                s.speaker_id,
+                s.start_ms,
+                s.end_ms,
+                s.lang,
+                s.text_raw,
+                s.text_final,
+                s.asr_engine
+            ],
+        )?;
+        let mut out = s.clone();
+        out.id = self.conn.last_insert_rowid();
+        out.line_no = line_no;
+        Ok(out)
+    }
+
+    /// Segments ordered by time. Line numbers are assigned on arrival, which
+    /// interleaves the two tracks; `renumber_lines` fixes the order after recording.
+    pub fn segments(&self, meeting_id: &str) -> Result<Vec<Segment>> {
+        let mut st = self.conn.prepare(
+            "SELECT id,meeting_id,line_no,track_kind,speaker_id,start_ms,end_ms,lang,text_raw,text_final,asr_engine
+             FROM segments WHERE meeting_id=?1 ORDER BY line_no",
+        )?;
+        let rows = st.query_map([meeting_id], |r| {
+            Ok(Segment {
+                id: r.get(0)?,
+                meeting_id: r.get(1)?,
+                line_no: r.get(2)?,
+                track_kind: TrackKind::parse(&r.get::<_, String>(3)?).unwrap_or(TrackKind::Mic),
+                speaker_id: r.get(4)?,
+                start_ms: r.get(5)?,
+                end_ms: r.get(6)?,
+                lang: r.get(7)?,
+                text_raw: r.get(8)?,
+                text_final: r.get(9)?,
+                asr_engine: r.get(10)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Re-assigns line numbers in start-time order. Only call before any LLM
+    /// stage has referenced line numbers (i.e. right after recording ends).
+    pub fn renumber_lines(&mut self, meeting_id: &str) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let ids: Vec<i64> = {
+                let mut st = tx.prepare(
+                    "SELECT id FROM segments WHERE meeting_id=?1 ORDER BY start_ms, track_kind, id",
+                )?;
+                let v = st
+                    .query_map([meeting_id], |r| r.get(0))?
+                    .collect::<rusqlite::Result<Vec<i64>>>()?;
+                v
+            };
+            // Two passes to avoid UNIQUE collisions.
+            tx.execute(
+                "UPDATE segments SET line_no = -line_no WHERE meeting_id=?1",
+                [meeting_id],
+            )?;
+            for (i, id) in ids.iter().enumerate() {
+                tx.execute(
+                    "UPDATE segments SET line_no=?2 WHERE id=?1",
+                    params![id, (i + 1) as i64],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_segment_final(&self, segment_id: i64, text_final: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE segments SET text_final=?2 WHERE id=?1",
+            params![segment_id, text_final],
+        )?;
+        Ok(())
+    }
+
+    // ---------- corrections ----------
+    pub fn insert_correction(&self, c: &Correction) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO corrections(segment_id,from_text,to_text,source,term_id,status) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![c.segment_id, c.from_text, c.to_text, c.source.as_str(), c.term_id, c.status],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn corrections(&self, meeting_id: &str) -> Result<Vec<Correction>> {
+        let mut st = self.conn.prepare(
+            "SELECT c.id,c.segment_id,c.from_text,c.to_text,c.source,c.term_id,c.status
+             FROM corrections c JOIN segments s ON s.id=c.segment_id WHERE s.meeting_id=?1 ORDER BY c.id",
+        )?;
+        let rows = st.query_map([meeting_id], |r| {
+            Ok(Correction {
+                id: r.get(0)?,
+                segment_id: r.get(1)?,
+                from_text: r.get(2)?,
+                to_text: r.get(3)?,
+                source: CorrectionSource::parse(&r.get::<_, String>(4)?),
+                term_id: r.get(5)?,
+                status: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn set_correction_status(&self, id: i64, status: &str) -> Result<()> {
+        self.conn
+            .execute("UPDATE corrections SET status=?2 WHERE id=?1", params![id, status])?;
+        Ok(())
+    }
+
+    // ---------- summaries ----------
+    pub fn insert_summary(&self, meeting_id: &str, provider: &str, model: &str, minutes: &Minutes) -> Result<i64> {
+        let version: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(version),0)+1 FROM summaries WHERE meeting_id=?1",
+            [meeting_id],
+            |r| r.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO summaries(meeting_id,version,provider,model,json,created_at) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![
+                meeting_id,
+                version,
+                provider,
+                model,
+                serde_json::to_string(minutes)?,
+                chrono::Utc::now().timestamp_millis()
+            ],
+        )?;
+        self.conn
+            .execute("DELETE FROM action_items WHERE meeting_id=?1", [meeting_id])?;
+        for a in &minutes.action_items {
+            self.conn.execute(
+                "INSERT INTO action_items(meeting_id,task,owner,due_date,evidence_lines,done) VALUES(?1,?2,?3,?4,?5,?6)",
+                params![meeting_id, a.task, a.owner, a.due, serde_json::to_string(&a.evidence)?, a.done],
+            )?;
+        }
+        Ok(version)
+    }
+
+    pub fn latest_summary(&self, meeting_id: &str) -> Result<Option<(i64, String, String, Minutes)>> {
+        let row: Option<(i64, String, String, String)> = self
+            .conn
+            .query_row(
+                "SELECT version,provider,model,json FROM summaries WHERE meeting_id=?1 ORDER BY version DESC LIMIT 1",
+                [meeting_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        match row {
+            None => Ok(None),
+            Some((v, p, m, j)) => Ok(Some((v, p, m, serde_json::from_str(&j)?))),
+        }
+    }
+
+    // ---------- full text search (F-45 groundwork) ----------
+    pub fn reindex_meeting(&self, meeting_id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM fts WHERE meeting_id=?1", [meeting_id])?;
+        let body: String = self
+            .segments(meeting_id)?
+            .iter()
+            .map(|s| s.text_final.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.conn.execute(
+            "INSERT INTO fts(meeting_id,kind,body) VALUES(?1,'transcript',?2)",
+            params![meeting_id, body],
+        )?;
+        if let Some((_, _, _, m)) = self.latest_summary(meeting_id)? {
+            self.conn.execute(
+                "INSERT INTO fts(meeting_id,kind,body) VALUES(?1,'minutes',?2)",
+                params![meeting_id, serde_json::to_string(&m)?],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn search(&self, q: &str) -> Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT DISTINCT meeting_id FROM fts WHERE body LIKE ?1 LIMIT 200")?;
+        let pat = format!("%{}%", q.replace('%', "\\%"));
+        let rows = st.query_map([pat], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // ---------- jobs ----------
+    pub fn set_job(&self, meeting_id: &str, stage: &str, status: &str, error: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO jobs(meeting_id,stage,status,attempts,error) VALUES(?1,?2,?3,1,?4)
+             ON CONFLICT(meeting_id,stage) DO UPDATE SET status=excluded.status, error=excluded.error, attempts=attempts+1",
+            params![meeting_id, stage, status, error],
+        )?;
+        Ok(())
+    }
+
+    pub fn job_status(&self, meeting_id: &str, stage: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status FROM jobs WHERE meeting_id=?1 AND stage=?2",
+                params![meeting_id, stage],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn unfinished_meetings(&self) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare(
+            "SELECT id FROM meetings WHERE status IN ('transcribing','refining','summarizing','queued')",
+        )?;
+        let rows = st.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn chunk_result(&self, meeting_id: &str, stage: &str, idx: usize) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT result_json FROM chunk_jobs WHERE meeting_id=?1 AND stage=?2 AND chunk_index=?3 AND status='done'",
+                params![meeting_id, stage, idx as i64],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_chunk(
+        &self,
+        meeting_id: &str,
+        stage: &str,
+        idx: usize,
+        status: &str,
+        error: Option<&str>,
+        result_json: Option<&str>,
+        tokens_in: u64,
+        tokens_out: u64,
+        cost_usd: f64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO chunk_jobs(meeting_id,stage,chunk_index,status,attempts,error,result_json,tokens_in,tokens_out,cost_usd)
+             VALUES(?1,?2,?3,?4,1,?5,?6,?7,?8,?9)
+             ON CONFLICT(meeting_id,stage,chunk_index) DO UPDATE SET status=excluded.status, error=excluded.error,
+               result_json=excluded.result_json, attempts=attempts+1,
+               tokens_in=tokens_in+excluded.tokens_in, tokens_out=tokens_out+excluded.tokens_out, cost_usd=cost_usd+excluded.cost_usd",
+            params![meeting_id, stage, idx as i64, status, error, result_json, tokens_in as i64, tokens_out as i64, cost_usd],
+        )?;
+        Ok(())
+    }
+
+    /// (tokens_in, tokens_out, cost_usd) for a meeting (F-35).
+    pub fn usage(&self, meeting_id: &str) -> Result<(i64, i64, f64)> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(SUM(tokens_in),0),COALESCE(SUM(tokens_out),0),COALESCE(SUM(cost_usd),0) FROM chunk_jobs WHERE meeting_id=?1",
+            [meeting_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    }
+
+    pub fn clear_stage(&self, meeting_id: &str, stage: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM chunk_jobs WHERE meeting_id=?1 AND stage LIKE ?2",
+            params![meeting_id, format!("{stage}%")],
+        )?;
+        self.conn.execute(
+            "DELETE FROM jobs WHERE meeting_id=?1 AND stage=?2",
+            params![meeting_id, stage],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    pub fn sample_meeting(db: &Db) -> Meeting {
+        let m = Meeting {
+            id: "m1".into(),
+            title: "技术评审会".into(),
+            started_at: 1_700_000_000_000,
+            duration_ms: 0,
+            domain_id: Some("it_pm".into()),
+            template_id: None,
+            cloud_policy: CloudPolicy::LocalOnly,
+            status: MeetingStatus::Recording,
+            folder: "/tmp/x".into(),
+        };
+        db.insert_meeting(&m).unwrap();
+        m
+    }
+
+    fn seg(start: i64, kind: TrackKind, text: &str) -> Segment {
+        Segment {
+            id: 0,
+            meeting_id: "m1".into(),
+            line_no: 0,
+            track_kind: kind,
+            speaker_id: None,
+            start_ms: start,
+            end_ms: start + 1000,
+            lang: "zh".into(),
+            text_raw: text.into(),
+            text_final: text.into(),
+            asr_engine: "test".into(),
+        }
+    }
+
+    #[test]
+    fn meeting_and_segments_roundtrip() {
+        let mut db = Db::open_in_memory().unwrap();
+        sample_meeting(&db);
+        db.insert_segment(&seg(5000, TrackKind::System, "第二句")).unwrap();
+        db.insert_segment(&seg(1000, TrackKind::Mic, "第一句")).unwrap();
+        db.renumber_lines("m1").unwrap();
+        let s = db.segments("m1").unwrap();
+        assert_eq!(s[0].text_raw, "第一句");
+        assert_eq!(s[0].line_no, 1);
+        assert_eq!(s[1].line_no, 2);
+
+        db.reindex_meeting("m1").unwrap();
+        assert_eq!(db.search("第二").unwrap(), vec!["m1".to_string()]);
+
+        db.delete_meeting("m1").unwrap();
+        assert!(db.get_meeting("m1").unwrap().is_none());
+        assert!(db.segments("m1").unwrap().is_empty());
+    }
+
+    #[test]
+    fn summary_versions() {
+        let db = Db::open_in_memory().unwrap();
+        sample_meeting(&db);
+        let m = Minutes { summary: "a".into(), ..Default::default() };
+        assert_eq!(db.insert_summary("m1", "local", "rules", &m).unwrap(), 1);
+        assert_eq!(db.insert_summary("m1", "local", "rules", &m).unwrap(), 2);
+        assert_eq!(db.latest_summary("m1").unwrap().unwrap().0, 2);
+    }
+
+    #[test]
+    fn chunk_resume() {
+        let db = Db::open_in_memory().unwrap();
+        sample_meeting(&db);
+        db.set_chunk("m1", "refine", 0, "failed", Some("x"), None, 10, 0, 0.0).unwrap();
+        assert!(db.chunk_result("m1", "refine", 0).unwrap().is_none());
+        db.set_chunk("m1", "refine", 0, "done", None, Some("[]"), 10, 5, 0.001).unwrap();
+        assert_eq!(db.chunk_result("m1", "refine", 0).unwrap().as_deref(), Some("[]"));
+        assert_eq!(db.usage("m1").unwrap().0, 20);
+    }
+}

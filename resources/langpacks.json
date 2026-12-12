@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "note": "Language packs per product PRD 5.6 / architecture PRD 4.3.1. Population figures (millions) are the PRD's coverage model over 30 APAC countries (~4,320M). 'status' stays 'experimental' until the M0 meeting test set shows error rate <= 15% for that language. sha256 is filled in by the release pipeline; an empty value skips verification in dev builds only.",
+  "base_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models",
+  "mirror_cn": "https://modelscope.cn/models/k2-fsa/sherpa-onnx-models/resolve/master",
+  "common": [
+    {
+      "id": "vad",
+      "file": "silero_vad.onnx",
+      "archive": false,
+      "size_mb": 2,
+      "sha256": ""
+    }
+  ],
+  "packs": [
+    {
+      "id": "core",
+      "name": { "zh": "核心包", "ja": "コアパック", "en": "Core pack" },
+      "engine": "sense_voice",
+      "archive": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
+      "dir": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
+      "files": { "model": "model.int8.onnx", "tokens": "tokens.txt" },
+      "size_mb": 230,
+      "sha256": "",
+      "required": true,
+      "streaming": true,
+      "languages": [
+        { "code": "zh", "name": "中文普通话", "pop_m": 0, "status": "verified" },
+        { "code": "yue", "name": "粤语", "pop_m": 0, "status": "verified" },
+        { "code": "en", "name": "English", "pop_m": 0, "status": "verified" },
+        { "code": "ja", "name": "日本語", "pop_m": 0, "status": "verified" },
+        { "code": "ko", "name": "한국어", "pop_m": 0, "status": "verified" }
+      ],
+      "pop_total_m": 1680
+    },
+    {
+      "id": "lid",
+      "name": { "zh": "语种识别", "ja": "言語識別", "en": "Language ID" },
+      "engine": "whisper_lid",
+      "archive": "sherpa-onnx-whisper-tiny.tar.bz2",
+      "dir": "sherpa-onnx-whisper-tiny",
+      "files": { "encoder": "tiny-encoder.int8.onnx", "decoder": "tiny-decoder.int8.onnx" },
+      "size_mb": 110,
+      "sha256": "",
+      "required": false,
+      "auto_with": ["asia", "south_asia"],
+      "streaming": false,
+      "languages": [],
+      "pop_total_m": 0
+    },
+    {
+      "id": "asia",
+      "name": { "zh": "亚洲扩展包", "ja": "アジア拡張パック", "en": "Asia pack" },
+      "engine": "qwen3_asr",
+      "archive": "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.tar.bz2",
+      "dir": "sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+      "files": {
+        "conv_frontend": "conv_frontend.onnx",
+        "encoder": "encoder.int8.onnx",
+        "decoder": "decoder.int8.onnx",
+        "tokenizer": "tokenizer"
+      },
+      "size_mb": 1000,
+      "sha256": "",
+      "required": false,
+      "streaming": false,
+      "languages": [
+        { "code": "hi", "name": "हिन्दी", "pop_m": 620, "status": "experimental" },
+        { "code": "id", "name": "Bahasa Indonesia", "pop_m": 280, "status": "experimental" },
+        { "code": "vi", "name": "Tiếng Việt", "pop_m": 100, "status": "experimental" },
+        { "code": "fil", "name": "Filipino", "pop_m": 115, "status": "experimental" },
+        { "code": "th", "name": "ไทย", "pop_m": 72, "status": "experimental" },
+        { "code": "ms", "name": "Bahasa Melayu", "pop_m": 43, "status": "experimental" }
+      ],
+      "pop_total_m": 1230
+    },
+    {
+      "id": "south_asia",
+      "name": { "zh": "南亚包", "ja": "南アジアパック", "en": "South Asia pack" },
+      "engine": "omnilingual_ctc",
+      "archive": "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12.tar.bz2",
+      "dir": "sherpa-onnx-omnilingual-asr-1600-languages-300M-ctc-int8-2025-11-12",
+      "files": { "model": "model.int8.onnx", "tokens": "tokens.txt" },
+      "size_mb": 348,
+      "sha256": "",
+      "required": false,
+      "streaming": false,
+      "languages": [
+        { "code": "ur", "name": "اردو", "pop_m": 0, "status": "experimental" },
+        { "code": "bn", "name": "বাংলা", "pop_m": 0, "status": "experimental" },
+        { "code": "mr", "name": "मराठी", "pop_m": 0, "status": "experimental" },
+        { "code": "te", "name": "తెలుగు", "pop_m": 0, "status": "experimental" },
+        { "code": "ta", "name": "தமிழ்", "pop_m": 0, "status": "experimental" },
+        { "code": "gu", "name": "ગુજરાતી", "pop_m": 0, "status": "experimental" },
+        { "code": "kn", "name": "ಕನ್ನಡ", "pop_m": 0, "status": "experimental" },
+        { "code": "my", "name": "မြန်မာ", "pop_m": 0, "status": "experimental" },
+        { "code": "or", "name": "ଓଡ଼ିଆ", "pop_m": 0, "status": "experimental" },
+        { "code": "ps", "name": "پښتو", "pop_m": 0, "status": "experimental" },
+        { "code": "fa", "name": "دری", "pop_m": 0, "status": "experimental" },
+        { "code": "ml", "name": "മലയാളം", "pop_m": 0, "status": "experimental" },
+        { "code": "pa", "name": "ਪੰਜਾਬੀ", "pop_m": 0, "status": "experimental" },
+        { "code": "ne", "name": "नेपाली", "pop_m": 0, "status": "experimental" },
+        { "code": "as", "name": "অসমীয়া", "pop_m": 0, "status": "experimental" },
+        { "code": "km", "name": "ខ្មែរ", "pop_m": 0, "status": "experimental" },
+        { "code": "si", "name": "සිංහල", "pop_m": 0, "status": "experimental" },
+        { "code": "lo", "name": "ລາວ", "pop_m": 0, "status": "experimental" },
+        { "code": "mn", "name": "Монгол", "pop_m": 0, "status": "experimental" }
+      ],
+      "pop_total_m": 1290
+    }
+  ]
+}

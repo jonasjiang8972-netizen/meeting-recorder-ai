@@ -1,0 +1,20 @@
+//! mra-core: platform-independent core of the AI meeting recorder.
+//!
+//! Everything here is pure Rust and unit-tested on any OS: storage, glossary,
+//! chunking, LLM patching and minutes, redaction, offline rule-based analysis,
+//! language-pack routing, export. Audio capture, ASR inference, keychain and
+//! UI live in the Tauri app (`src-tauri`).
+
+pub mod analyzer;
+pub mod audio_util;
+pub mod chunk;
+pub mod db;
+pub mod dict;
+pub mod export;
+pub mod langpack;
+pub mod llm;
+pub mod model;
+pub mod pipeline;
+pub mod redact;
+pub mod refine;
+pub mod summarize;
