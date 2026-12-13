@@ -152,6 +152,8 @@ export const api = {
     template_id?: string | null;
     cloud_policy?: CloudPolicy;
     locked_lang?: string | null;
+    live_captions?: boolean;
+    live_lang?: string | null;
   }) => invoke<{ meeting_id: string; system_error: string | null }>("start_recording", { args }),
   pauseRecording: () => invoke<void>("pause_recording"),
   resumeRecording: () => invoke<void>("resume_recording"),

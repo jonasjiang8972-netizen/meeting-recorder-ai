@@ -73,7 +73,7 @@ pub async fn download(url: &str, dest: &Path, sha256: &str, pack: &str, progress
     Ok(())
 }
 
-fn extract_tar_bz2(archive: &Path, into: &Path) -> Result<()> {
+pub fn extract_tar_bz2(archive: &Path, into: &Path) -> Result<()> {
     let f = std::fs::File::open(archive)?;
     let dec = bzip2::read::BzDecoder::new(std::io::BufReader::new(f));
     let mut ar = tar::Archive::new(dec);

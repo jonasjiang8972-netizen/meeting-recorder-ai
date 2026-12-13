@@ -40,6 +40,8 @@ tar = "0.4"
 futures = "0.3"
 crossbeam-channel = "0.5"
 dirs = "6"
+rusqlite.workspace = true
+zip = { version = "8", default-features = false, features = ["deflate"] }
 sysinfo = { version = "0.35", default-features = false, features = ["system"] }
 
 [features]

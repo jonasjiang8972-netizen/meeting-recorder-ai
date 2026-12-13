@@ -6,9 +6,12 @@ import RecordPage from "./pages/Record";
 import MeetingsPage from "./pages/Meetings";
 import GlossaryPage from "./pages/Glossary";
 import SettingsPage from "./pages/Settings";
+import UsagePage from "./pages/Usage";
+import CrossPage from "./pages/Cross";
+import { STR } from "./strings";
 import Onboarding from "./components/Onboarding";
 
-type Page = "record" | "meetings" | "glossary" | "settings";
+type Page = "record" | "meetings" | "cross" | "usage" | "glossary" | "settings";
 
 export default function App() {
   const [lang, setLangState] = useState<Lang>("zh");
@@ -43,10 +46,13 @@ export default function App() {
     api.setSetting("ui_lang", l);
   };
   const t = dicts[lang];
+  const li = lang === "zh" ? 0 : lang === "ja" ? 1 : 2;
 
   const nav: [Page, string][] = [
     ["record", t.nav_record],
     ["meetings", t.nav_meetings],
+    ["cross", STR.crossNav[li]],
+    ["usage", STR.usageNav[li]],
     ["glossary", t.nav_glossary],
     ["settings", t.nav_settings],
   ];
@@ -82,6 +88,15 @@ export default function App() {
             />
           )}
           {page === "meetings" && <MeetingsPage openId={openMeeting} onOpen={setOpenMeeting} />}
+          {page === "cross" && (
+            <CrossPage
+              onOpen={(id) => {
+                setOpenMeeting(id);
+                setPage("meetings");
+              }}
+            />
+          )}
+          {page === "usage" && <UsagePage />}
           {page === "glossary" && <GlossaryPage />}
           {page === "settings" && <SettingsPage info={info} onInfoChange={refreshInfo} />}
         </main>

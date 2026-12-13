@@ -187,6 +187,7 @@ pub fn delete_meeting(state: State<AppState>, id: String) -> CmdResult<()> {
             std::fs::remove_dir_all(folder).map_err(err)?;
         }
     }
+    mra_core::store::delete_meeting(&db, &id).map_err(err)?;
     db.delete_meeting(&id).map_err(err)
 }
 
@@ -215,6 +216,11 @@ pub struct StartArgs {
     template_id: Option<String>,
     cloud_policy: Option<CloudPolicy>,
     locked_lang: Option<String>,
+    /// T6: save captions (and translate them into `live_lang`); only settable before recording.
+    #[serde(default)]
+    live_captions: bool,
+    #[serde(default)]
+    live_lang: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -251,9 +257,13 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: S
     state.db.lock().unwrap().insert_meeting(&meeting).map_err(err)?;
 
     let emit_app = app.clone();
-    let emit: recorder::Emit = Arc::new(move |e: RecEvent| {
+    let mut emit: recorder::Emit = Arc::new(move |e: RecEvent| {
         let _ = emit_app.emit("rec", e);
     });
+    if args.live_captions {
+        let local_only = meeting.cloud_policy == CloudPolicy::LocalOnly;
+        emit = crate::live::wrap(&app, &meeting.id, args.live_lang.clone().filter(|l| !l.is_empty()), local_only, emit);
+    }
     let rec = Recorder::start(
         RecorderConfig { meeting_id: meeting.id.clone(), folder, locked_lang: args.locked_lang.filter(|l| !l.is_empty()) },
         state.hub.clone(),
@@ -367,12 +377,44 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
         let progress: pipeline::Progress = Arc::new(move |stage: &str, done: usize, total: usize| {
             let _ = app2.emit("pipeline", PipelineEvent { meeting_id: mid.clone(), stage: stage.into(), done, total, status: None });
         });
-        let res = pipeline::process_meeting(
+        // D1: who spoke when, before anything reads the transcript.
+        let diarized = state.db.lock().unwrap().job_status(&meeting_id, "diarize").ok().flatten().as_deref() == Some("done");
+        if !diarized {
+            progress("diarizing", 0, 1);
+            let app3 = app.clone();
+            let mid = meeting_id.clone();
+            let r = tauri::async_runtime::spawn_blocking(move || crate::speakers::diarize_meeting(&app3.state::<AppState>(), &mid)).await;
+            match r {
+                Ok(Ok(())) => {
+                    let _ = state.db.lock().unwrap().set_job(&meeting_id, "diarize", "done", None);
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!("diarization skipped for {meeting_id}: {e:#}");
+                    let _ = state.db.lock().unwrap().set_job(&meeting_id, "diarize", "failed", Some(&format!("{e:#}")));
+                }
+                Err(e) => tracing::warn!("diarization task: {e}"),
+            }
+        }
+        // PRD 5.9: the AI pass of the meeting's template writes the minutes;
+        // with automatic generation off only refine runs.
+        let mut template = {
+            let db = state.db.lock().unwrap();
+            let tid = meeting.template_id.clone().unwrap_or_else(|| mra_core::ai::DEFAULT_TEMPLATE.into());
+            mra_core::ai::template(&db, &tid)
+                .or_else(|_| mra_core::ai::template(&db, mra_core::ai::DEFAULT_TEMPLATE))
+                .expect("built-in template")
+        };
+        if !crate::ai_cmds::auto_enabled(&state) {
+            template.sections.clear();
+        }
+        let recording = state.llm_recording("pipeline", Some(&meeting_id));
+        let res = mra_core::ai::process_meeting(
             &state.db,
-            client.as_ref().map(|c| c.0.as_ref()),
+            recording.as_ref().map(|c| c as &dyn mra_core::llm::LlmClient),
             &meeting_id,
             glossary.as_ref(),
             &opt,
+            template,
             progress,
         )
         .await;

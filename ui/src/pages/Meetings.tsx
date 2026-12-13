@@ -12,10 +12,14 @@ import {
   MeetingDetail,
   MeetingStatus,
   Segment,
-  Template,
   TrackKind,
 } from "../api";
-import { Key, useLang, useT } from "../i18n";
+import { AiTemplate, fmtBytes, x } from "../api2";
+import { Key, useT } from "../i18n";
+import { useTx } from "../strings";
+import AiPanel from "../components/AiPanel";
+import SpeakersCard from "../components/SpeakersCard";
+import { CaptionsPanel, TranslatePanel } from "../components/TranslatePanel";
 
 interface PipelineEvent {
   meeting_id: string;
@@ -36,12 +40,40 @@ function StatusBadge({ s }: { s: MeetingStatus }) {
 
 function List({ onOpen }: { onOpen: (id: string) => void }) {
   const t = useT();
+  const tx = useTx();
   const [items, setItems] = useState<Meeting[]>([]);
   const [q, setQ] = useState("");
+  const [tags, setTags] = useState<Record<string, string[]>>({});
+  const [allTags, setAllTags] = useState<[string, number][]>([]);
+  const [tag, setTag] = useState("");
+  const [selecting, setSelecting] = useState(false);
+  const [sel, setSel] = useState<string[]>([]);
+  const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(() => {
-    (q.trim() ? api.searchMeetings(q.trim()) : api.listMeetings()).then(setItems);
+    (q.trim() ? api.searchMeetings(q.trim()) : api.listMeetings()).then((ms) => {
+      setItems(ms);
+      x.tagsOfMany(ms.map((m) => m.id)).then(setTags);
+    });
+    x.tagsAll().then(setAllTags);
   }, [q]);
+
+  const shown = tag ? items.filter((m) => tags[m.id]?.includes(tag)) : items;
+
+  const exportZip = async () => {
+    const path = await save({ defaultPath: "meetings.zip", filters: [{ name: "zip", extensions: ["zip"] }] });
+    if (path) {
+      const n = await x.exportZip(sel, path, null);
+      setMsg(`${n} → ${path}`);
+    }
+  };
+
+  const addTag = async () => {
+    const v = window.prompt(tx("tagPrompt"));
+    if (!v?.trim()) return;
+    for (const id of sel) await x.tagsSet(id, [...(tags[id] ?? []), v.trim()]);
+    load();
+  };
 
   useEffect(() => {
     const h = setTimeout(load, 200);
@@ -57,23 +89,67 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
 
   return (
     <div className="col">
-      <input aria-label={t("search")} placeholder={t("search")} value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="row">
+        <input aria-label={t("search")} placeholder={t("search")} value={q} onChange={(e) => setQ(e.target.value)} style={{ flex: 1 }} />
+        <select aria-label={tx("tagFilter")} value={tag} onChange={(e) => setTag(e.target.value)}>
+          <option value="">{tx("allTags")}</option>
+          {allTags.map(([n, c]) => (
+            <option key={n} value={n}>
+              {n} ({c})
+            </option>
+          ))}
+        </select>
+        <button
+          className={selecting ? "on" : ""}
+          onClick={() => {
+            setSelecting(!selecting);
+            setSel([]);
+          }}
+        >
+          {tx("selectMode")}
+        </button>
+      </div>
+      {selecting && (
+        <div className="card row">
+          <span className="small">{tx("selected")}: {sel.length}</span>
+          <button onClick={() => setSel(sel.length === shown.length ? [] : shown.map((m) => m.id))}>{tx("selectAll")}</button>
+          <button disabled={!sel.length} onClick={exportZip}>
+            {tx("exportZip")}
+          </button>
+          <button disabled={!sel.length} onClick={addTag}>
+            {tx("addTag")}
+          </button>
+          {msg && <span className="small muted">{msg}</span>}
+        </div>
+      )}
       <div className="card" style={{ padding: 0 }}>
-        {items.length === 0 && <p className="muted" style={{ padding: 12 }}>{t("empty_meetings")}</p>}
-        {items.map((m) => (
+        {shown.length === 0 && <p className="muted" style={{ padding: 12 }}>{t("empty_meetings")}</p>}
+        {shown.map((m) => (
           <div
             key={m.id}
             className="list-item"
             role="button"
             tabIndex={0}
-            onClick={() => onOpen(m.id)}
+            onClick={() => (selecting ? setSel((s) => (s.includes(m.id) ? s.filter((y) => y !== m.id) : [...s, m.id])) : onOpen(m.id))}
             onKeyDown={(e) => e.key === "Enter" && onOpen(m.id)}
           >
-            <div className="col" style={{ gap: 2 }}>
-              <strong>{m.title}</strong>
-              <span className="small muted">
-                {new Date(m.started_at).toLocaleString()} · {fmtTs(m.duration_ms)} · {m.cloud_policy === "local_only" ? t("local_only") : t("allow_cloud")}
-              </span>
+            <div className="row" style={{ gap: 10 }}>
+              {selecting && <input type="checkbox" aria-label={m.title} checked={sel.includes(m.id)} readOnly />}
+              <div className="col" style={{ gap: 2 }}>
+                <strong>{m.title}</strong>
+                <span className="small muted">
+                  {new Date(m.started_at).toLocaleString()} · {fmtTs(m.duration_ms)} · {m.cloud_policy === "local_only" ? t("local_only") : t("allow_cloud")}
+                </span>
+                {(tags[m.id]?.length ?? 0) > 0 && (
+                  <span className="row" style={{ gap: 4 }}>
+                    {tags[m.id].map((g) => (
+                      <span key={g} className="badge">
+                        {g}
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </div>
             </div>
             <StatusBadge s={m.status} />
           </div>
@@ -83,25 +159,33 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
   );
 }
 
-type Tab = "minutes" | "transcript" | "analysis";
+type Tab = "minutes" | "ai" | "transcript" | "translate" | "captions" | "analysis";
 
 function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const t = useT();
-  const lang = useLang();
+  const tx = useTx();
   const [d, setD] = useState<MeetingDetail | null>(null);
   const [tab, setTab] = useState<Tab>("minutes");
   const [progress, setProgress] = useState<PipelineEvent | null>(null);
-  const [highlight, setHighlight] = useState<number | null>(null);
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const [highlight, setHighlight] = useState<number[]>([]);
+  const [templates, setTemplates] = useState<AiTemplate[]>([]);
+  const [version, setVersion] = useState(0);
   const [preview, setPreview] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const audios = useRef<Partial<Record<TrackKind, HTMLAudioElement>>>({});
 
-  const load = useCallback(() => api.getMeeting(id).then(setD), [id]);
+  const load = useCallback(
+    () =>
+      api.getMeeting(id).then((m) => {
+        setD(m);
+        setVersion((v) => v + 1);
+      }),
+    [id],
+  );
 
   useEffect(() => {
     load();
-    api.listTemplates().then(setTemplates);
+    x.aiTemplates().then((r) => setTemplates(r.templates));
   }, [load]);
 
   useEffect(() => {
@@ -136,7 +220,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
 
   const jump = (line: number) => {
     setTab("transcript");
-    setHighlight(line);
+    setHighlight([line]);
     const s = byLine.get(line);
     if (s) play(s);
     setTimeout(() => document.getElementById(`line-${line}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
@@ -154,6 +238,12 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       await api.exportMeeting(id, format, path);
       setMsg(path);
     }
+  };
+
+  const highlightLines = (lines: number[]) => {
+    setTab("transcript");
+    setHighlight(lines);
+    if (lines[0]) setTimeout(() => document.getElementById(`line-${lines[0]}`)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
   };
 
   const updatePolicy = async (allow: boolean) => {
@@ -210,10 +300,12 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
           value={m.template_id ?? ""}
           onChange={(e) => api.updateMeeting(id, { template_id: e.target.value }).then(load)}
         >
-          <option value="">{t("template")}: {t("none")}</option>
+          <option value="">
+            {tx("aiTemplate")}: {t("none")}
+          </option>
           {templates.map((tp) => (
             <option key={tp.id} value={tp.id}>
-              {tp.name[lang] ?? tp.name.zh}
+              {tx("aiTemplate")}: {tp.name}
             </option>
           ))}
         </select>
@@ -253,6 +345,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
         )}
       </div>
       {msg && <div className="small muted">{msg}</div>}
+      <TagsAndStorage id={id} version={version} onChanged={load} />
       {preview !== null && (
         <div className="card">
           <div className="row" style={{ justifyContent: "space-between" }}>
@@ -264,9 +357,9 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       )}
 
       <div className="tabs" role="tablist">
-        {(["minutes", "transcript", "analysis"] as Tab[]).map((k) => (
+        {(["minutes", "ai", "transcript", "translate", "captions", "analysis"] as Tab[]).map((k) => (
           <button key={k} role="tab" aria-selected={tab === k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>
-            {t(`tab_${k}` as Key)}
+            {k === "ai" ? tx("tabAiDesk") : k === "translate" ? tx("tabTranslate") : k === "captions" ? tx("tabCaptions") : t(`tab_${k}` as Key)}
           </button>
         ))}
       </div>
@@ -279,9 +372,15 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
           onToggleAction={(i, done) => api.setActionDone(id, i, done).then(load)}
         />
       )}
+      {tab === "ai" && <AiPanel id={id} onJump={jump} onHighlight={highlightLines} />}
       {tab === "transcript" && (
-        <Transcript d={d} highlight={highlight} onPlay={play} onChanged={load} />
+        <>
+          <SpeakersCard id={id} version={version} onChanged={load} />
+          <Transcript d={d} highlight={highlight} onPlay={play} onChanged={load} />
+        </>
       )}
+      {tab === "translate" && <TranslatePanel id={id} segments={d.segments} onJump={jump} />}
+      {tab === "captions" && <CaptionsPanel id={id} />}
       {tab === "analysis" && d.analysis && (
         <div className="col">
           <div className="card">
@@ -446,7 +545,7 @@ function Transcript({
   onChanged,
 }: {
   d: MeetingDetail;
-  highlight: number | null;
+  highlight: number[];
   onPlay: (s: Segment) => void;
   onChanged: () => void;
 }) {
@@ -472,7 +571,7 @@ function Transcript({
           <div
             key={s.id}
             id={`line-${s.line_no}`}
-            className={`line ${highlight === s.line_no ? "hl" : ""}`}
+            className={`line ${highlight.includes(s.line_no) ? "hl" : ""}`}
             onClick={() => onPlay(s)}
             onDoubleClick={() => setEditing(s.id)}
           >
@@ -513,6 +612,65 @@ function Transcript({
           </div>
         );
       })}
+    </div>
+  );
+}
+
+/** Tags of a meeting, its disk use and "delete audio only" (PRD 5.11 D6). */
+function TagsAndStorage({ id, version, onChanged }: { id: string; version: number; onChanged: () => void }) {
+  const tx = useTx();
+  const [tags, setTags] = useState<string[]>([]);
+  const [st, setSt] = useState<Awaited<ReturnType<typeof x.storageMeeting>> | null>(null);
+  const [input, setInput] = useState("");
+  useEffect(() => {
+    x.tagsOfMany([id]).then((m) => setTags(m[id] ?? []));
+    x.storageMeeting(id).then(setSt, () => setSt(null));
+  }, [id, version]);
+  const put = (next: string[]) => x.tagsSet(id, next).then(setTags);
+  return (
+    <div className="card row" style={{ justifyContent: "space-between" }}>
+      <div className="row">
+        <span className="small muted">{tx("tags")}:</span>
+        {tags.map((g) => (
+          <span key={g} className="badge">
+            {g}{" "}
+            <button className="link" aria-label={tx("removeTag")} onClick={() => put(tags.filter((y) => y !== g))}>
+              ×
+            </button>
+          </span>
+        ))}
+        <input
+          placeholder={tx("tagsPh")}
+          value={input}
+          style={{ width: 140 }}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && input.trim()) {
+              put([...tags, input.trim()]);
+              setInput("");
+            }
+          }}
+        />
+      </div>
+      {st && (
+        <div className="row small muted">
+          <span>
+            {tx("storageCard")}: {fmtBytes(st.folder_bytes)} ({tx("audio")} {fmtBytes(st.detail.audio_total)})
+          </span>
+          {st.detail.audio_total > 0 && (
+            <button
+              onClick={async () => {
+                if (await ask(tx("confirmDelAudio"), { kind: "warning" })) {
+                  await x.deleteAudio(id);
+                  onChanged();
+                }
+              }}
+            >
+              {tx("deleteAudioOnly")}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

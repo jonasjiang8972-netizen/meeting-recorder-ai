@@ -1,8 +1,11 @@
 //! Meeting Recorder AI — desktop app (Tauri 2).
 
+mod ai_cmds;
 pub mod audio;
 mod commands;
 mod keychain;
+mod live;
+mod speakers;
 mod models;
 pub mod recorder;
 mod state;
@@ -109,6 +112,46 @@ pub fn run() {
             commands::list_langpacks,
             commands::install_langpack,
             commands::remove_langpack,
+            ai_cmds::ai_get,
+            ai_cmds::ai_estimate,
+            ai_cmds::ai_run,
+            ai_cmds::ai_put_actions,
+            ai_cmds::ai_actions_text,
+            ai_cmds::ai_result_markdown,
+            ai_cmds::ai_templates,
+            ai_cmds::ai_save_template,
+            ai_cmds::ai_delete_template,
+            ai_cmds::usage_overview,
+            ai_cmds::usage_csv,
+            ai_cmds::ai_prices,
+            ai_cmds::ai_set_prices,
+            ai_cmds::qa_ask,
+            ai_cmds::qa_delete,
+            ai_cmds::glossary_add_from_meeting,
+            ai_cmds::cross_get,
+            ai_cmds::cross_run,
+            ai_cmds::translation_overview,
+            ai_cmds::translation_get,
+            ai_cmds::translation_start,
+            ai_cmds::translation_delete,
+            ai_cmds::export_translation,
+            ai_cmds::captions_get,
+            ai_cmds::captions_export,
+            ai_cmds::speakers_get,
+            ai_cmds::speaker_rename,
+            ai_cmds::speaker_set_gender,
+            ai_cmds::tags_all,
+            ai_cmds::tags_set,
+            ai_cmds::tags_of_many,
+            ai_cmds::storage_meeting,
+            ai_cmds::storage_overview,
+            ai_cmds::delete_audio,
+            ai_cmds::export_zip,
+            ai_cmds::speakers_pack,
+            ai_cmds::speakers_pack_install,
+            ai_cmds::speakers_pack_remove,
+            ai_cmds::save_text,
+            ai_cmds::translation_targets,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

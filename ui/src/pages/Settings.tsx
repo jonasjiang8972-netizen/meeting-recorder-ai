@@ -2,6 +2,8 @@ import { useContext, useEffect, useState } from "react";
 import { api, AppInfo, Pack, ProviderConfig } from "../api";
 import { Lang, LangContext, useT } from "../i18n";
 import { pct, useDownloads } from "../components/useDownloads";
+import { x } from "../api2";
+import { useTx } from "../strings";
 import UpdateCard from "../components/UpdateCard";
 
 // Where to get a key and read each provider's data policy (F-30, PRD 7).
@@ -96,6 +98,7 @@ export default function SettingsPage({ info, onInfoChange }: { info: AppInfo | n
 
       <Providers />
       <LangPacks info={info} onInfoChange={onInfoChange} />
+      <SpeakerModels />
     </div>
   );
 }
@@ -307,6 +310,74 @@ function LangPacks({ info, onInfoChange }: { info: AppInfo | null; onInfoChange:
         </tbody>
       </table>
       <span className="small muted">* {t("experimental")}</span>
+    </div>
+  );
+}
+
+/** Speaker separation models and options (PRD 5.11 D1). */
+function SpeakerModels() {
+  const tx = useTx();
+  const [p, setP] = useState<Awaited<ReturnType<typeof x.speakersPack>> | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dl = useDownloads();
+  const load = () => x.speakersPack().then(setP);
+  useEffect(() => {
+    load();
+  }, []);
+  if (!p) return null;
+  const prog = dl["speakers"];
+  const toggle = (key: string, on: boolean) => api.setSetting(key, on ? "1" : "0").then(load);
+  return (
+    <div className="card col">
+      <h3>{tx("spkModels")}</h3>
+      <span className="small muted">{tx("spkModelsIntro", { n: p.size_mb })}</span>
+      {error && <div className="err">{error}</div>}
+      <div className="row">
+        {p.installed ? (
+          <>
+            <span className="badge">{tx("installed")}</span>
+            <button className="danger" onClick={() => x.speakersPackRemove().then(load)}>
+              {tx("remove")}
+            </button>
+          </>
+        ) : busy ? (
+          <div className="col" style={{ width: 240 }}>
+            <div className="bar">
+              <div style={{ width: `${pct(prog)}%` }} />
+            </div>
+            <span className="small muted">
+              {prog?.stage} {pct(prog)}%
+            </span>
+          </div>
+        ) : (
+          <button
+            onClick={async () => {
+              setBusy(true);
+              setError(null);
+              try {
+                await x.speakersPackInstall();
+              } catch (e) {
+                setError(String(e));
+              } finally {
+                setBusy(false);
+                load();
+              }
+            }}
+          >
+            {tx("install")} ({p.size_mb} MB)
+          </button>
+        )}
+      </div>
+      <label className="small">
+        <input type="checkbox" checked={p.enabled} onChange={(e) => toggle("diarization", e.target.checked)} /> {tx("spkEnabled")}
+      </label>
+      <label className="small">
+        <input type="checkbox" checked={p.room_mode} onChange={(e) => toggle("room_mode", e.target.checked)} /> {tx("roomMode")}
+      </label>
+      <label className="small">
+        <input type="checkbox" checked={p.gender_labels} onChange={(e) => toggle("gender_labels", e.target.checked)} /> {tx("genderLabels")}
+      </label>
     </div>
   );
 }

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { api, AppInfo, CloudPolicy, Domain, fmtTs, Segment, Template, TrackKind } from "../api";
+import { api, AppInfo, CloudPolicy, Domain, fmtTs, Segment, TrackKind } from "../api";
+import { AiTemplate, x } from "../api2";
 import { useLang, useT } from "../i18n";
+import { useTx } from "../strings";
 
 type RecEvent =
   | { type: "level"; track: TrackKind; db: number }
@@ -24,10 +26,15 @@ export default function RecordPage({
   onFinished: (meetingId: string) => void;
 }) {
   const t = useT();
+  const tx = useTx();
   const lang = useLang();
   const [title, setTitle] = useState("");
   const [domains, setDomains] = useState<Domain[]>([]);
-  const [templates, setTemplates] = useState<Template[]>([]);
+  const [templates, setTemplates] = useState<AiTemplate[]>([]);
+  const [liveCaps, setLiveCaps] = useState(false);
+  const [liveLang, setLiveLang] = useState("");
+  const [targets, setTargets] = useState<{ code: string; name: string }[]>([]);
+  const [tl, setTl] = useState<Record<number, { text: string; error: string | null }>>({});
   const [domain, setDomain] = useState<string>("");
   const [template, setTemplate] = useState<string>("");
   const [policy, setPolicy] = useState<CloudPolicy>("local_only");
@@ -43,13 +50,25 @@ export default function RecordPage({
 
   useEffect(() => {
     api.listDomains().then(setDomains);
-    api.listTemplates().then(setTemplates);
+    x.aiTemplates().then((r) => setTemplates(r.templates));
+    x.tlTargets().then(setTargets, () => {});
+    api.getSetting("live_lang").then((l) => l && setLiveLang(l));
     api.getSetting("default_cloud_policy").then((p) => p && setPolicy(p as CloudPolicy));
     api.getSetting("default_domain").then((d) => d && setDomain(d));
     api.getSetting("default_template").then((d) => d && setTemplate(d));
   }, []);
 
   useEffect(() => setRecording(info?.recording ?? null), [info]);
+
+  // T6: translations of live captions arrive after the sentence itself.
+  useEffect(() => {
+    const un = listen<{ meeting_id: string; segment_id: number; text: string; error: string | null }>("caption", (e) =>
+      setTl((m) => ({ ...m, [e.payload.segment_id]: { text: e.payload.text, error: e.payload.error } })),
+    );
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
 
   // Timer.
   useEffect(() => {
@@ -115,6 +134,7 @@ export default function RecordPage({
     setError(null);
     setWarnings([]);
     setLines([]);
+    setTl({});
     setBusy(true);
     try {
       const r = await api.startRecording({
@@ -123,7 +143,10 @@ export default function RecordPage({
         template_id: template || null,
         cloud_policy: policy,
         locked_lang: locked || null,
+        live_captions: liveCaps,
+        live_lang: liveCaps && policy === "allow_cloud" && liveLang ? liveLang : null,
       });
+      if (liveLang) api.setSetting("live_lang", liveLang);
       if (r.system_error) addWarning(`${t("system_error")}${r.system_error}`);
       setRecording(await api.recordingStatus());
       onInfoChange();
@@ -184,7 +207,7 @@ export default function RecordPage({
               <option value="">{t("none")}</option>
               {templates.map((tp) => (
                 <option key={tp.id} value={tp.id}>
-                  {tp.name[lang] ?? tp.name.zh}
+                  {tp.name}
                 </option>
               ))}
             </select>
@@ -209,6 +232,25 @@ export default function RecordPage({
             </label>
           </fieldset>
         </div>
+        <fieldset className="row small" style={{ border: "none", padding: 0 }} disabled={!!recording}>
+          <label>
+            <input type="checkbox" checked={liveCaps} onChange={(e) => setLiveCaps(e.target.checked)} /> {tx("liveCapsDesk")}
+          </label>
+          {liveCaps && (
+            <label className="row">
+              {tx("liveTlTo")}
+              <select value={policy === "allow_cloud" ? liveLang : ""} disabled={policy !== "allow_cloud"} onChange={(e) => setLiveLang(e.target.value)}>
+                <option value="">{tx("liveTlNone")}</option>
+                {targets.map((g) => (
+                  <option key={g.code} value={g.code}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {liveCaps && policy !== "allow_cloud" && <span className="muted">{tx("liveLocalDesk")}</span>}
+        </fieldset>
         <div className="row" style={{ justifyContent: "space-between" }}>
           <div className="row">
             {!recording ? (
@@ -259,7 +301,10 @@ export default function RecordPage({
                 {s.lang}
                 {s.experimental ? "*" : ""}
               </span>
-              <span>{s.text_final}</span>
+              <span className="col" style={{ gap: 2 }}>
+                <span>{s.text_final}</span>
+                {tl[s.id] && <span className={tl[s.id].error ? "err small" : "muted"}>{tl[s.id].error ?? tl[s.id].text}</span>}
+              </span>
             </div>
           ))}
           <div ref={bottom} />

@@ -97,3 +97,8 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; 
 
 .error { color: #c0392b; }
 pre.changelog { white-space: pre-wrap; max-height: 160px; overflow: auto; margin: 0; padding: 8px; background: rgba(127,127,127,.08); border-radius: 6px; }
+button.link { border: none; background: transparent; padding: 0 2px; color: var(--accent); cursor: pointer; font: inherit; }
+button.link:disabled { color: var(--muted); cursor: default; }
+button.on { background: var(--accent-weak); color: var(--accent); }
+h2 { margin: 0 0 4px; font-size: 18px; }
+h4 { margin: 8px 0 4px; font-size: 13px; }
