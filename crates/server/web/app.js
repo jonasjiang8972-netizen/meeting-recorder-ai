@@ -749,7 +749,10 @@ async function renderSettings(main, menu) {
         <div style="flex:1"><label class="f">${esc(T('language'))}</label><input type="text" id="al" value="${esc(s.cloud_asr.language)}" placeholder="zh / ja / en"></div></div>
       <label class="f">${esc(T('apiKey'))}</label><input type="password" id="ak" value="${esc(s.cloud_asr.api_key)}" autocomplete="off"></div>
     <div class="row"><span class="spacer"></span><button class="primary" id="ssave">${esc(T('save'))}</button></div>
-    <div class="card" style="margin-top:18px"><h3>${esc(T('serverInfo'))}</h3><div class="small muted">profile ${esc(S.me.profile)} · ASR ${esc(S.me.asr)} · diarization ${S.me.diarization ? 'on' : 'off'} · packs ${esc((S.me.packs || []).join(', ') || '—')} · v${esc(S.me.version)}</div></div></div>`;
+    <div class="card" style="margin-top:18px"><h3>${esc(T('serverInfo'))}</h3><div class="small muted">profile ${esc(S.me.profile)} · ASR ${esc(S.me.asr)} · diarization ${S.me.diarization ? 'on' : 'off'} · packs ${esc((S.me.packs || []).join(', ') || '—')} · v${esc(S.me.version)}</div>
+      ${S.me.system ? `<div class="small muted" style="margin-top:6px">CPU ${esc(S.me.system.cpu_model || '?')} (${esc(S.me.system.arch)}) · SIMD ${esc(S.me.system.simd.join(' ') || '—')} ·
+        ${S.me.system.cpus} vCPU${S.me.system.cpu_quota ? ` · quota ${S.me.system.cpu_quota.toFixed(2)}` : ''} · threads ${S.me.threads} · ${S.me.keep_models ? 'models kept loaded' : 'models unloaded after each job'} · ${S.me.system.release_build ? 'release' : 'DEBUG build'}</div>
+        ${S.me.system.warnings.map((w) => `<p class="notice small">${esc(w)}</p>`).join('')}` : ''}</div></div>`;
   $('#sp').onchange = (e) => { const p = s.presets.find((x) => x.id === e.target.value); if (p) { $('#sb').value = p.base_url; $('#sr').value = p.refine_model; $('#ss').value = p.summary_model; } };
   const save = () => api('/api/settings', { method: 'PUT', body: JSON.stringify({
     llm: { provider_id: $('#sp').value, base_url: $('#sb').value.trim(), refine_model: $('#sr').value.trim(), summary_model: $('#ss').value.trim(), api_key: $('#sk').value },

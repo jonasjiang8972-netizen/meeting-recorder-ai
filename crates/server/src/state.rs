@@ -27,6 +27,8 @@ pub struct AppState {
     pub translating: Mutex<HashMap<String, crate::translate::TlProgress>>,
     #[cfg(feature = "local-asr")]
     pub asr_cache: Mutex<Option<Arc<crate::asr::local::LocalAsr>>>,
+    #[cfg(feature = "local-asr")]
+    pub diar_cache: Mutex<Option<Arc<crate::diarize::Models>>>,
 }
 
 pub type Shared = Arc<AppState>;

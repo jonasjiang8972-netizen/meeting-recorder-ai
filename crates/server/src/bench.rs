@@ -12,7 +12,16 @@ pub async fn run(path: &str) -> Result<()> {
     let s = audio::decode_16k_mono(std::path::Path::new(path)).await?;
     let secs = s.len() as f32 / audio::SR as f32;
     println!("audio            {secs:>7.1} s");
-    println!("cpus             {:>7}   threads {}", std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), cfg.threads);
+    let si = crate::sysinfo::info();
+    println!("cpu              {} ({})", si.cpu_model, si.arch);
+    println!("simd             {}", if si.simd.is_empty() { "-".to_string() } else { si.simd.join(" ") });
+    println!("cpus             {:>7}   quota {}   threads {}", si.cpus, si.cpu_quota.map(|q| format!("{q:.2}")).unwrap_or("none".into()), cfg.threads);
+    println!("build            {}", if si.release_build { "release" } else { "DEBUG" });
+    for w in &si.warnings {
+        println!("WARNING          {w}");
+    }
+    let g = cpu_gflops();
+    println!("cpu speed        {g:>7.1} GFLOPS (single thread, plain Rust; reference 1 core Xeon 2.1 GHz ~ {REF_GFLOPS})");
     line("decode", t);
     #[cfg(feature = "local-asr")]
     {
@@ -50,6 +59,35 @@ pub async fn run(path: &str) -> Result<()> {
         line(&format!("asr ({} lines)", u.len()), t);
     }
     Ok(())
+}
+
+/// Measured on the reference machine (1 core of a 2.1 GHz Xeon).
+const REF_GFLOPS: &str = "17";
+
+/// Raw single-thread float speed, independent of the speech libraries: a
+/// slow result means a slow or throttled CPU, a normal one with slow model
+/// steps points at how the speech libraries were built or linked.
+fn cpu_gflops() -> f64 {
+    let n = 256usize;
+    let a: Vec<f32> = (0..n * n).map(|i| (i % 7) as f32 * 0.1).collect();
+    let b: Vec<f32> = (0..n * n).map(|i| (i % 5) as f32 * 0.1).collect();
+    let mut best = f64::MAX;
+    for _ in 0..5 {
+        let mut c = vec![0f32; n * n];
+        let t = Instant::now();
+        for i in 0..n {
+            for k in 0..n {
+                let aik = a[i * n + k];
+                let (row, brow) = (&mut c[i * n..(i + 1) * n], &b[k * n..(k + 1) * n]);
+                for (x, y) in row.iter_mut().zip(brow) {
+                    *x += aik * y;
+                }
+            }
+        }
+        std::hint::black_box(&c);
+        best = best.min(t.elapsed().as_secs_f64());
+    }
+    2.0 * (n * n * n) as f64 / best / 1e9
 }
 
 fn line(name: &str, t: Instant) {

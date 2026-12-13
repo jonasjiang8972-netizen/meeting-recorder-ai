@@ -112,7 +112,8 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 | `MRA_DIARIZATION` | `on` | 说话人分离与男女声标注 |
 | `MRA_UI_LANG` | `zh` | 界面、说话人标签和纪要的语言：`zh` / `ja` / `en` |
 | `MRA_MAX_MINUTES` | lite 120 / full 480 | 单场录音上限 |
-| `MRA_THREADS` | lite 1 / full 核数（最多 8） | 转写和说话人分离用的线程数 |
+| `MRA_THREADS` | 可用核数（按 CPU 配额算；lite 最多 4，full 最多 8） | 转写和说话人分离用的线程数 |
+| `MRA_KEEP_MODELS` | `on` | 模型常驻内存（启动后预加载，处理完不释放）。`off` 时每场会议后释放，空闲内存约 60 MB，但每场多花加载时间 |
 
 ## 接口
 
@@ -154,3 +155,11 @@ vmstat 1 10
 - 选了“仅本地”（不勾“允许用我的 AI Key…”）的会议不能翻译，实时翻译也不可用，只能开实时字幕。
 - 实时字幕需要服务器识别速度跟得上说话速度；跟不上时会跳过积压的旧句并提示。CPU 较弱时建议 `MRA_ASR=cloud`。
 - 如果前面有自己的反向代理，需要放行 WebSocket（`/api/live`）。自带的 Caddy 默认支持。
+
+## 小服务器提速（1 核 2G）
+
+- 模型默认常驻：服务启动后在后台加载识别和说话人模型，之后每场会议不再重复加载。空闲内存约 550 MB（30 分钟录音处理时峰值约 800 MB）。内存特别紧时可设 `MRA_KEEP_MODELS=off`。
+- 线程数自动跟随 CPU 配额（cgroup）。机器有 2 个 vCPU 时，建议把配额也放开到 2 核：
+  - Docker Compose：在 `app` 服务下加 `cpus: 2`，再 `docker compose up -d`。
+  - systemd：`systemctl edit <服务名>`，写入 `[Service]` 和 `CPUQuota=200%`，再 `systemctl restart <服务名>`。
+- “设置”页底部会显示 CPU 型号、指令集（AVX2 等）、配额、线程数和构建方式；缺少 AVX2 或不是 release 构建时会给出提示。`mra-server bench <音频>` 也会输出同样的信息，外加一项不依赖语音库的单线程浮点速度（参照机 1 核约 17 GFLOPS）：这一项正常而模型步骤很慢，说明问题在语音库的编译或链接方式；这一项也慢，说明是 CPU 被限速或争抢。自己编译时务必用 `cargo build --release`。

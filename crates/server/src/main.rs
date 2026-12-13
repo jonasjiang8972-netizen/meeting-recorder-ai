@@ -15,6 +15,7 @@ mod jobs;
 mod live;
 mod manage;
 mod state;
+mod sysinfo;
 mod translate;
 
 use anyhow::Result;
@@ -81,19 +82,36 @@ async fn main() -> Result<()> {
         translating: Mutex::new(HashMap::new()),
         #[cfg(feature = "local-asr")]
         asr_cache: Mutex::new(None),
+        #[cfg(feature = "local-asr")]
+        diar_cache: Mutex::new(None),
     });
-    if cfg.profile == config::Profile::Full && cfg.asr == config::AsrMode::Local {
-        // Full: load models at start so the first meeting does not wait.
+    let si = sysinfo::info();
+    tracing::info!(arch = si.arch, cpu = %si.cpu_model, simd = ?si.simd, cpus = si.cpus, quota = ?si.cpu_quota, release = si.release_build, "system");
+    for w in &si.warnings {
+        tracing::warn!("{w}");
+    }
+    if cfg.profile == config::Profile::Full || cfg.keep_models {
+        // Load models at start so the first meeting does not wait (PRD 6.1 P1).
         #[cfg(feature = "local-asr")]
         {
             let s = state.clone();
             tokio::task::spawn_blocking(move || {
-                match asr::local::LocalAsr::load(&s.cfg.models_dir, s.cfg.threads) {
-                    Ok(a) => {
-                        tracing::info!(packs = ?a.installed(), "ASR models loaded");
-                        *s.asr_cache.lock().unwrap() = Some(Arc::new(a));
+                let t = std::time::Instant::now();
+                if s.cfg.asr == config::AsrMode::Local {
+                    match jobs::local_asr(&s) {
+                        Ok(a) => {
+                            a.warm_up();
+                            tracing::info!(packs = ?a.installed(), secs = t.elapsed().as_secs_f32(), "ASR models loaded")
+                        }
+                        Err(e) => tracing::error!("ASR models: {e:#}"),
                     }
-                    Err(e) => tracing::error!("ASR models: {e:#}"),
+                }
+                if s.cfg.diarization {
+                    let t = std::time::Instant::now();
+                    match jobs::diar_models(&s) {
+                        Ok(_) => tracing::info!(secs = t.elapsed().as_secs_f32(), "speaker models loaded"),
+                        Err(e) => tracing::warn!("speaker models: {e:#}"),
+                    }
                 }
             });
         }

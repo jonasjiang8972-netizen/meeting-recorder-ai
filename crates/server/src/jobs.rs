@@ -35,9 +35,10 @@ pub async fn worker(state: Shared, mut rx: tokio::sync::mpsc::UnboundedReceiver<
         );
         tracing::info!(meeting = %id, secs = t0.elapsed().as_secs_f32(), ok = r.is_ok(), "job end");
         #[cfg(feature = "local-asr")]
-        if state.cfg.profile == Profile::Lite {
-            // Lite: give the memory back between jobs.
+        if state.cfg.profile == Profile::Lite && !state.cfg.keep_models {
+            // MRA_KEEP_MODELS=off: give the memory back between jobs.
             *state.asr_cache.lock().unwrap() = None;
+            *state.diar_cache.lock().unwrap() = None;
             #[cfg(target_os = "linux")]
             // SAFETY: malloc_trim only releases free heap pages to the OS.
             unsafe {
@@ -72,15 +73,29 @@ fn speaker_label(ui: UiLang, n: usize) -> String {
     }
 }
 
+/// Speaker models, loaded once and kept (unless MRA_KEEP_MODELS=off in lite).
+#[cfg(feature = "local-asr")]
+pub(crate) fn diar_models(state: &Shared) -> Result<Arc<crate::diarize::Models>> {
+    let mut c = state.diar_cache.lock().unwrap();
+    if let Some(m) = c.clone() {
+        return Ok(m);
+    }
+    let m = Arc::new(crate::diarize::Models::load(&state.cfg.models_dir, state.cfg.threads, state.cfg.diarization_shift)?);
+    *c = Some(m.clone());
+    Ok(m)
+}
+
 #[cfg(feature = "local-asr")]
 pub(crate) fn local_asr(state: &Shared) -> Result<Arc<asr::local::LocalAsr>> {
-    if let Some(a) = state.asr_cache.lock().unwrap().clone() {
+    // Held while loading, so a job and the start-up preload never load twice.
+    let mut cache = state.asr_cache.lock().unwrap();
+    if let Some(a) = cache.clone() {
         return Ok(a);
     }
     // Lite only downloads the core pack (Qwen3-ASR alone would need ~1.5 GB),
     // so routing stays on SenseVoice there.
     let a = Arc::new(asr::local::LocalAsr::load(&state.cfg.models_dir, state.cfg.threads)?);
-    *state.asr_cache.lock().unwrap() = Some(a.clone());
+    *cache = Some(a.clone());
     Ok(a)
 }
 
@@ -122,25 +137,24 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
         if state.cfg.diarization {
             state.set_progress(id, &format!("diarize:{}", kind.as_str()), 0, 1);
             let s = samples.clone();
-            let dir = state.cfg.models_dir.clone();
-            let threads = state.cfg.threads;
-            let shift = state.cfg.diarization_shift;
+            let st = state.clone();
             let n = if *kind == TrackKind::Mic && two_tracks { 0 } else { num_speakers };
             let t_d = std::time::Instant::now();
             let res = tokio::task::spawn_blocking(move || {
+                let models = diar_models(&st)?;
                 // One speaker (chosen at upload, or detected on a long recording):
                 // skip diarization, the slowest step on a small server.
                 let one = n == 1
                     || (n == 0
                         && secs >= crate::diarize::SINGLE_CHECK_MIN_SECS
-                        && matches!(crate::diarize::single_speaker(&dir, threads, &s), Ok(Some(true))));
+                        && matches!(models.single_speaker(&s), Ok(Some(true))));
                 let spans = if one {
                     vec![crate::diarize::Span { start: 0.0, end: s.len() as f32 / audio::SR as f32, speaker: 0 }]
                 } else {
-                    crate::diarize::run(&dir, threads, &s, n, shift)?
+                    models.diarize(&s, n)?
                 };
-                let cls = crate::diarize::gender_classifier(&dir, threads);
-                let cls_ref = cls.as_ref().map(|c| c as &dyn Fn(&[f32]) -> Option<&'static str>);
+                let cls = |b: &[f32]| models.gender(b);
+                let cls_ref = models.has_tagger().then_some(&cls as &dyn Fn(&[f32]) -> Option<&'static str>);
                 let infos = crate::diarize::speaker_infos(&s, &spans, cls_ref);
                 anyhow::Ok((spans, infos))
             })

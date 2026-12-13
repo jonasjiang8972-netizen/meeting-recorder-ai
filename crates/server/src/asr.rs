@@ -208,6 +208,11 @@ pub mod local {
             Ok(Self { hub })
         }
 
+        /// Loads the recognizer now (it is otherwise loaded on first use).
+        pub fn warm_up(&self) {
+            let _ = self.hub.transcribe(&vec![0.0f32; 16_000], None);
+        }
+
         /// One short speech segment (live captions): text and language.
         pub fn recognize(&self, samples: &[f32]) -> Result<(String, String)> {
             let r = self.hub.transcribe(samples, None)?;

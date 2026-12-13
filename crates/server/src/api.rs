@@ -184,6 +184,7 @@ async fn me(State(state): State<Shared>, headers: HeaderMap) -> Json<Value> {
         "max_minutes": state.cfg.max_minutes,
         "max_upload_mb": state.cfg.max_upload_mb,
         "version": env!("CARGO_PKG_VERSION"),
+        "threads": state.cfg.threads, "keep_models": state.cfg.keep_models, "system": crate::sysinfo::info(),
     }))
 }
 

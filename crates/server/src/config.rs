@@ -30,6 +30,8 @@ pub struct Config {
     pub profile: Profile,
     pub asr: AsrMode,
     pub threads: i32,
+    /// Keep speech models loaded between meetings (PRD 6.1 P1). On by default.
+    pub keep_models: bool,
     pub diarization: bool,
     /// pyannote sliding-window shift (fraction of the 10 s window). Larger is
     /// faster and slightly coarser at speaker turns.
@@ -56,10 +58,12 @@ impl Config {
             "cloud" => AsrMode::Cloud,
             _ => AsrMode::Local,
         };
-        let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as i32;
+        // Threads follow the CPU quota (cgroup), not the host's CPU count:
+        // more threads than the quota only get throttled (PRD 6.1 P2).
+        let cores = crate::sysinfo::usable_cores() as i32;
         let default_threads = match profile {
-            Profile::Lite => 1,
-            Profile::Full => cpus.clamp(1, 8),
+            Profile::Lite => cores.clamp(1, 4),
+            Profile::Full => cores.clamp(1, 8),
         };
         let default_max_min = match profile {
             Profile::Lite => "120",
@@ -73,6 +77,7 @@ impl Config {
             profile,
             asr,
             threads: env("MRA_THREADS", &default_threads.to_string()).parse().unwrap_or(default_threads),
+            keep_models: env("MRA_KEEP_MODELS", "on") != "off",
             diarization: env("MRA_DIARIZATION", "on") != "off",
             diarization_shift: env(
                 "MRA_DIARIZATION_SHIFT",

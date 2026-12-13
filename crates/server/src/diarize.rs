@@ -170,6 +170,17 @@ pub fn load(
     num_speakers: i32,
     window_shift: f32,
 ) -> anyhow::Result<sherpa_onnx::OfflineSpeakerDiarization> {
+    let cfg = diar_config(models_dir, threads, num_speakers, window_shift)?;
+    sherpa_onnx::OfflineSpeakerDiarization::create(&cfg).ok_or_else(|| anyhow::anyhow!("failed to load diarization models"))
+}
+
+#[cfg(feature = "local-asr")]
+fn diar_config(
+    models_dir: &std::path::Path,
+    threads: i32,
+    num_speakers: i32,
+    window_shift: f32,
+) -> anyhow::Result<sherpa_onnx::OfflineSpeakerDiarizationConfig> {
     use sherpa_onnx as so;
     let seg = models_dir.join(SEGMENTATION_DIR).join("model.onnx");
     let emb = embedding_file(models_dir);
@@ -199,24 +210,66 @@ pub fn load(
         },
         ..Default::default()
     };
-    so::OfflineSpeakerDiarization::create(&cfg).ok_or_else(|| anyhow::anyhow!("failed to load diarization models"))
+    Ok(cfg)
+}
+
+/// Diarization, single-speaker check and gender models loaded once and kept
+/// (PRD 6.1 P1): on a slow server loading them took longer than using them.
+#[cfg(feature = "local-asr")]
+pub struct Models {
+    sd: sherpa_onnx::OfflineSpeakerDiarization,
+    cfg: sherpa_onnx::OfflineSpeakerDiarizationConfig,
+    emb: sherpa_onnx::SpeakerEmbeddingExtractor,
+    emb_path: std::path::PathBuf,
+    tagger: Option<sherpa_onnx::AudioTagging>,
+}
+
+#[cfg(feature = "local-asr")]
+impl Models {
+    pub fn load(models_dir: &std::path::Path, threads: i32, window_shift: f32) -> anyhow::Result<Self> {
+        let cfg = diar_config(models_dir, threads, 0, window_shift)?;
+        let sd = sherpa_onnx::OfflineSpeakerDiarization::create(&cfg).ok_or_else(|| anyhow::anyhow!("failed to load diarization models"))?;
+        let emb_path = embedding_file(models_dir).ok_or_else(|| anyhow::anyhow!("embedding model missing"))?;
+        let emb = new_extractor(&emb_path, threads)?;
+        Ok(Self { sd, cfg, emb, emb_path, tagger: new_tagger(models_dir, threads) })
+    }
+
+    /// `num_speakers` 0 = detect.
+    pub fn diarize(&self, samples: &[f32], num_speakers: i32) -> anyhow::Result<Vec<Span>> {
+        let mut c = self.cfg.clone();
+        c.clustering.num_clusters = if num_speakers > 0 { num_speakers } else { -1 };
+        self.sd.set_config(&c);
+        process(&self.sd, samples)
+    }
+
+    pub fn single_speaker(&self, samples: &[f32]) -> anyhow::Result<Option<bool>> {
+        single_speaker_with(&self.emb, &self.emb_path, samples)
+    }
+
+    pub fn gender(&self, buf: &[f32]) -> Option<&'static str> {
+        self.tagger.as_ref().and_then(|t| tag_gender(t, buf))
+    }
+
+    pub fn has_tagger(&self) -> bool {
+        self.tagger.is_some()
+    }
+}
+
+#[cfg(feature = "local-asr")]
+fn new_extractor(emb: &std::path::Path, threads: i32) -> anyhow::Result<sherpa_onnx::SpeakerEmbeddingExtractor> {
+    sherpa_onnx::SpeakerEmbeddingExtractor::create(&sherpa_onnx::SpeakerEmbeddingExtractorConfig {
+        model: Some(emb.to_string_lossy().into_owned()),
+        num_threads: threads,
+        debug: false,
+        provider: None,
+    })
+    .ok_or_else(|| anyhow::anyhow!("failed to load embedding model"))
 }
 
 #[cfg(feature = "local-asr")]
 pub fn process(sd: &sherpa_onnx::OfflineSpeakerDiarization, samples: &[f32]) -> anyhow::Result<Vec<Span>> {
     let r = sd.process(samples).ok_or_else(|| anyhow::anyhow!("diarization failed"))?;
     Ok(r.sort_by_start_time().into_iter().map(|s| Span { start: s.start, end: s.end, speaker: s.speaker }).collect())
-}
-
-#[cfg(feature = "local-asr")]
-pub fn run(
-    models_dir: &std::path::Path,
-    threads: i32,
-    samples: &[f32],
-    num_speakers: i32,
-    window_shift: f32,
-) -> anyhow::Result<Vec<Span>> {
-    process(&load(models_dir, threads, num_speakers, window_shift)?, samples)
 }
 
 /// Quick check whether a recording has only one speaker, so the full
@@ -229,8 +282,12 @@ pub fn run(
 /// None when there is too little speech to tell. Costs about a second.
 #[cfg(feature = "local-asr")]
 pub fn single_speaker(models_dir: &std::path::Path, threads: i32, samples: &[f32]) -> anyhow::Result<Option<bool>> {
-    use sherpa_onnx as so;
     let Some(emb) = embedding_file(models_dir) else { anyhow::bail!("embedding model missing") };
+    single_speaker_with(&new_extractor(&emb, threads)?, &emb, samples)
+}
+
+#[cfg(feature = "local-asr")]
+fn single_speaker_with(ex: &sherpa_onnx::SpeakerEmbeddingExtractor, emb: &std::path::Path, samples: &[f32]) -> anyhow::Result<Option<bool>> {
     let win = 2 * SR as usize;
     let rms: Vec<f32> = samples.chunks_exact(win).map(|w| (w.iter().map(|x| x * x).sum::<f32>() / w.len() as f32).sqrt()).collect();
     let mut sorted = rms.clone();
@@ -241,13 +298,6 @@ pub fn single_speaker(models_dir: &std::path::Path, threads: i32, samples: &[f32
         return Ok(None);
     }
     let pick: Vec<usize> = (0..loud.len().min(16)).map(|k| loud[k * loud.len() / loud.len().min(16)]).collect();
-    let ex = so::SpeakerEmbeddingExtractor::create(&so::SpeakerEmbeddingExtractorConfig {
-        model: Some(emb.to_string_lossy().into_owned()),
-        num_threads: threads,
-        debug: false,
-        provider: None,
-    })
-    .ok_or_else(|| anyhow::anyhow!("failed to load embedding model"))?;
     let mut embs: Vec<Vec<f32>> = Vec::new();
     for i in pick {
         let Some(st) = ex.create_stream() else { continue };
@@ -285,6 +335,12 @@ pub const SINGLE_CHECK_MIN_SECS: u64 = 180;
 /// on 10 s windows and needs a 1.5x margin; otherwise defers to pitch.
 #[cfg(feature = "local-asr")]
 pub fn gender_classifier(models_dir: &std::path::Path, threads: i32) -> Option<impl Fn(&[f32]) -> Option<&'static str>> {
+    let tagger = new_tagger(models_dir, threads)?;
+    Some(move |buf: &[f32]| tag_gender(&tagger, buf))
+}
+
+#[cfg(feature = "local-asr")]
+fn new_tagger(models_dir: &std::path::Path, threads: i32) -> Option<sherpa_onnx::AudioTagging> {
     use sherpa_onnx as so;
     let dir = models_dir.join(TAGGER_DIR);
     let model = dir.join("model.int8.onnx");
@@ -300,8 +356,12 @@ pub fn gender_classifier(models_dir: &std::path::Path, threads: i32) -> Option<i
         labels: Some(dir.join("class_labels_indices.csv").to_string_lossy().into_owned()),
         top_k: 50,
     };
-    let tagger = so::AudioTagging::create(&cfg)?;
-    Some(move |buf: &[f32]| {
+    so::AudioTagging::create(&cfg)
+}
+
+#[cfg(feature = "local-asr")]
+fn tag_gender(tagger: &sherpa_onnx::AudioTagging, buf: &[f32]) -> Option<&'static str> {
+    {
         let (mut male, mut female) = (0.0f32, 0.0f32);
         for w in buf.chunks(10 * SR as usize).take(6) {
             if w.len() < SR as usize {
@@ -324,7 +384,7 @@ pub fn gender_classifier(models_dir: &std::path::Path, threads: i32) -> Option<i
         } else {
             None
         }
-    })
+    }
 }
 
 #[cfg(test)]
