@@ -32,6 +32,10 @@ pub fn auto_enabled(state: &Shared) -> bool {
 }
 
 /// Amount above which a manual run asks for confirmation, in `currency`.
+pub fn confirm_amount(state: &Shared, currency: &str) -> f64 {
+    confirm_over(state, currency)
+}
+
 fn confirm_over(state: &Shared, currency: &str) -> f64 {
     state
         .db
@@ -87,6 +91,7 @@ pub async fn get(State(state): State<Shared>, Path(id): Path<String>) -> R<Json<
     let templates = ai::all_templates(&db)?;
     let usage = ai::meeting_usage(&db, &id)?;
     drop(db);
+    let extras = crate::insight::meeting_extras(&state, &id)?;
     let price = current_price(&state)?;
     let currency = price.as_ref().map(|p| p.currency.clone()).unwrap_or_else(|| "CNY".into());
     Ok(Json(json!({
@@ -101,6 +106,7 @@ pub async fn get(State(state): State<Shared>, Path(id): Path<String>) -> R<Json<
         "price": price,
         "confirm_over": confirm_over(&state, &currency),
         "currency": currency,
+        "extras": extras,
         "email_langs": mra_core::translate::TARGETS.iter().map(|t| json!({"code": t.0, "name": t.2})).collect::<Vec<_>>(),
     })))
 }

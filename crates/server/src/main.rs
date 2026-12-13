@@ -13,6 +13,7 @@ mod config;
 mod diarize;
 mod jobs;
 mod ai;
+mod insight;
 mod live;
 mod manage;
 mod state;

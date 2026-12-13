@@ -20,9 +20,11 @@ use std::time::Instant;
 
 /// Sections a template can produce. All but `email` come from one pass over
 /// the transcript; `email` is written from the validated result.
-pub const SECTIONS: &[&str] = &["topics", "decisions", "actions", "open_questions", "email"];
+pub const SECTIONS: &[&str] =
+    &["topics", "decisions", "actions", "open_questions", "chapters", "speakers", "keywords", "signals", "email"];
 /// Transcript sections (everything that reads the transcript).
-pub const TRANSCRIPT_SECTIONS: &[&str] = &["topics", "decisions", "actions", "open_questions"];
+pub const TRANSCRIPT_SECTIONS: &[&str] =
+    &["topics", "decisions", "actions", "open_questions", "chapters", "speakers", "keywords", "signals"];
 /// Chunk budget for the AI pass: large, so a one-hour meeting is one call
 /// and topics can span the whole meeting.
 pub const AI_CHUNK_TOKENS: usize = 24_000;
@@ -57,6 +59,10 @@ fn default_tone() -> String {
 
 fn all_sections() -> Vec<String> {
     SECTIONS.iter().map(|s| s.to_string()).collect()
+}
+
+fn sections_of(v: &[&str]) -> Vec<String> {
+    SECTIONS.iter().filter(|s| v.contains(s)).map(|s| s.to_string()).collect()
 }
 
 pub const DEFAULT_TEMPLATE: &str = "general";
@@ -97,21 +103,21 @@ pub fn builtin_templates() -> Vec<Template> {
         t(
             "interview",
             "面试",
-            vec!["topics".into(), "decisions".into(), "open_questions".into(), "actions".into()],
+            sections_of(&["topics", "decisions", "open_questions", "actions", "chapters", "speakers", "keywords"]),
             "Job interview. Topics are the areas or questions covered; conclusions note the candidate's strengths and concerns as stated by the interviewers. A decision is a hiring recommendation only if one was stated. Never infer age, gender, ethnicity, health or other personal characteristics.",
             "formal",
         ),
         t(
             "training",
             "培训",
-            vec!["topics".into(), "actions".into(), "open_questions".into(), "email".into()],
+            sections_of(&["topics", "actions", "open_questions", "chapters", "keywords", "email"]),
             "Training session. Topics are the knowledge points taught, points are the key takeaways, open questions are attendee questions left unanswered, actions are homework or follow-ups.",
             "brief",
         ),
         t(
             "one_on_one",
             "一对一",
-            vec!["topics".into(), "actions".into(), "open_questions".into(), "decisions".into()],
+            sections_of(&["topics", "actions", "open_questions", "decisions", "chapters", "speakers"]),
             "One-on-one meeting. Focus on feedback given, concerns raised, growth goals and agreed follow-ups.",
             "brief",
         ),
@@ -172,6 +178,48 @@ pub struct OpenQuestion {
     pub evidence: Vec<i64>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Chapter {
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub start_line: i64,
+    #[serde(default)]
+    pub end_line: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct SpeakerPoints {
+    pub speaker: String,
+    #[serde(default)]
+    pub points: Vec<EvidenceItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Keyword {
+    pub term: String,
+    /// term, person, org, product or other.
+    #[serde(default)]
+    pub kind: String,
+    /// Lines where the keyword occurs (computed locally).
+    #[serde(default)]
+    pub lines: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct Signal {
+    /// disagreement, risk, concern or tension.
+    #[serde(default)]
+    pub kind: String,
+    /// high, medium or low.
+    #[serde(default)]
+    pub level: String,
+    pub text: String,
+    #[serde(default)]
+    pub evidence: Vec<i64>,
+}
+
 /// Output of one AI pass. Only the requested sections are filled.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct AiResult {
@@ -187,6 +235,14 @@ pub struct AiResult {
     pub action_items: Vec<ActionItem>,
     #[serde(default)]
     pub open_questions: Vec<OpenQuestion>,
+    #[serde(default)]
+    pub chapters: Vec<Chapter>,
+    #[serde(default)]
+    pub speakers: Vec<SpeakerPoints>,
+    #[serde(default)]
+    pub keywords: Vec<Keyword>,
+    #[serde(default)]
+    pub signals: Vec<Signal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -226,6 +282,7 @@ struct Check {
     lines: HashSet<i64>,
     transcript: String,
     speakers: HashSet<String>,
+    texts: Vec<(i64, String)>,
 }
 
 impl Check {
@@ -234,7 +291,16 @@ impl Check {
             lines: segments.iter().map(|s| s.line_no).collect(),
             transcript: segments.iter().map(|s| s.text_final.as_str()).collect::<Vec<_>>().join("\n"),
             speakers: segments.iter().filter_map(|s| s.speaker_id.clone()).collect(),
+            texts: segments.iter().map(|s| (s.line_no, s.text_final.to_lowercase())).collect(),
         }
+    }
+    fn lines_with(&self, term: &str, allow: Option<&HashSet<i64>>) -> Vec<i64> {
+        let t = term.to_lowercase();
+        self.texts
+            .iter()
+            .filter(|(n, x)| x.contains(&t) && allow.is_none_or(|a| a.contains(n)))
+            .map(|(n, _)| *n)
+            .collect()
     }
     fn ev(&self, ev: &[i64], allow: Option<&HashSet<i64>>) -> Vec<i64> {
         let mut v: Vec<i64> =
@@ -318,7 +384,97 @@ fn validate(r: AiResult, segments: &[Segment], allow: Option<&HashSet<i64>>) -> 
             Some(q)
         })
         .collect();
-    AiResult { summary: r.summary, topics, risks: c.items(r.risks, allow), decisions, action_items, open_questions }
+    // Chapters: sorted, contiguous, covering the cited range.
+    let order: Vec<i64> = {
+        let mut v: Vec<i64> = c.lines.iter().copied().filter(|n| allow.is_none_or(|a| a.contains(n))).collect();
+        v.sort_unstable();
+        v
+    };
+    let mut chapters: Vec<Chapter> = r
+        .chapters
+        .into_iter()
+        .filter(|ch| !ch.title.trim().is_empty())
+        .map(|mut ch| {
+            // Snap to the nearest existing line at or after the given start.
+            ch.start_line = order.iter().copied().find(|n| *n >= ch.start_line).unwrap_or(*order.last().unwrap_or(&0));
+            ch
+        })
+        .collect();
+    chapters.sort_by_key(|c| c.start_line);
+    chapters.dedup_by_key(|c| c.start_line);
+    if let (Some(first), Some(last)) = (order.first(), order.last()) {
+        if let Some(ch) = chapters.first_mut() {
+            ch.start_line = *first;
+        }
+        let n = chapters.len();
+        for i in 0..n {
+            chapters[i].end_line = if i + 1 < n {
+                let next = chapters[i + 1].start_line;
+                order.iter().copied().rev().find(|x| *x < next).unwrap_or(chapters[i].start_line)
+            } else {
+                *last
+            };
+        }
+    }
+    let speakers = r
+        .speakers
+        .into_iter()
+        .filter_map(|mut sp| {
+            let name = sp.speaker.trim().to_string();
+            let known = if c.speakers.is_empty() { c.name_ok(&name) } else { c.speakers.contains(&name) };
+            if !known {
+                return None;
+            }
+            sp.speaker = name;
+            sp.points = c.items(sp.points, allow);
+            (!sp.points.is_empty()).then_some(sp)
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let keywords = r
+        .keywords
+        .into_iter()
+        .filter_map(|mut k| {
+            k.term = k.term.trim().to_string();
+            if k.term.chars().count() < 2 || !seen.insert(k.term.to_lowercase()) {
+                return None;
+            }
+            k.lines = c.lines_with(&k.term, allow);
+            if !["term", "person", "org", "product", "other"].contains(&k.kind.as_str()) {
+                k.kind = "other".into();
+            }
+            (!k.lines.is_empty()).then_some(k)
+        })
+        .collect();
+    let signals = r
+        .signals
+        .into_iter()
+        .filter_map(|mut x| {
+            x.evidence = c.ev(&x.evidence, allow);
+            if x.evidence.is_empty() || x.text.trim().is_empty() {
+                return None;
+            }
+            if !["disagreement", "risk", "concern", "tension"].contains(&x.kind.as_str()) {
+                x.kind = "risk".into();
+            }
+            if !["high", "medium", "low"].contains(&x.level.as_str()) {
+                x.level = "medium".into();
+            }
+            Some(x)
+        })
+        .collect();
+    AiResult {
+        summary: r.summary,
+        topics,
+        risks: c.items(r.risks, allow),
+        decisions,
+        action_items,
+        open_questions,
+        chapters,
+        speakers,
+        keywords,
+        signals,
+    }
 }
 
 /// Keeps only the given transcript sections.
@@ -337,6 +493,18 @@ fn keep_sections(mut r: AiResult, sections: &[String]) -> AiResult {
     }
     if !has("open_questions") {
         r.open_questions.clear();
+    }
+    if !has("chapters") {
+        r.chapters.clear();
+    }
+    if !has("speakers") {
+        r.speakers.clear();
+    }
+    if !has("keywords") {
+        r.keywords.clear();
+    }
+    if !has("signals") {
+        r.signals.clear();
     }
     r
 }
@@ -358,6 +526,18 @@ fn schema(sections: &[String]) -> String {
     if has("open_questions") {
         parts.push(r#""open_questions":[{"text":"","owner":"","evidence":[1]}]"#);
     }
+    if has("chapters") {
+        parts.push(r#""chapters":[{"title":"","summary":"","start_line":1}]"#);
+    }
+    if has("speakers") {
+        parts.push(r#""speakers":[{"speaker":"","points":[{"text":"","evidence":[1]}]}]"#);
+    }
+    if has("keywords") {
+        parts.push(r#""keywords":[{"term":"","kind":"term"}]"#);
+    }
+    if has("signals") {
+        parts.push(r#""signals":[{"kind":"disagreement","level":"medium","text":"","evidence":[1]}]"#);
+    }
     format!("{{{}}}", parts.join(","))
 }
 
@@ -375,6 +555,18 @@ fn guidance(sections: &[String]) -> String {
     }
     if has("open_questions") {
         g.push("- open_questions: questions left unresolved or needing follow-up; owner only if someone was named to follow up.");
+    }
+    if has("chapters") {
+        g.push("- chapters: split the meeting in time order into chapters of roughly 3-10 minutes each; start_line is the chapter's first line; summary is one sentence.");
+    }
+    if has("speakers") {
+        g.push("- speakers: for each speaker label, 2-5 main points or positions they expressed.");
+    }
+    if has("keywords") {
+        g.push("- keywords: 10-30 key terms and proper nouns exactly as written in the transcript; kind is term, person, org, product or other.");
+    }
+    if has("signals") {
+        g.push("- signals: passages with clear disagreement, risk, concern or tension; level high, medium or low; text says what and why. Describe the passage, never label a person's character or emotions.");
     }
     g.join("\n")
 }
@@ -406,6 +598,7 @@ pub fn reduce_prompt(t: &Template, sections: &[String]) -> String {
     format!(
         r#"You merge partial structured minutes extracted from consecutive parts of one meeting (type: {name}).
 - Merge duplicate items, and topics that continue across parts: union their evidence; a merged topic's start_line is the smallest and end_line the largest.
+- Keep chapters in time order (merge a chapter split across parts); merge speakers by name; merge keywords.
 - If items contradict, keep the later one.
 - Keep every evidence array; never invent new line numbers.
 - Write one summary of the whole meeting in at most 300 characters.
@@ -596,6 +789,10 @@ fn section_weight(sections: &[String]) -> f64 {
             "decisions" => 0.02,
             "actions" => 0.03,
             "open_questions" => 0.02,
+            "chapters" => 0.04,
+            "speakers" => 0.04,
+            "keywords" => 0.02,
+            "signals" => 0.03,
             _ => 0.0,
         })
         .sum()
@@ -1070,6 +1267,10 @@ pub fn split_result(r: &AiResult, sections: &[String]) -> Vec<(String, serde_jso
             "decisions" => serde_json::json!(r.decisions),
             "actions" => serde_json::json!(r.action_items),
             "open_questions" => serde_json::json!(r.open_questions),
+            "chapters" => serde_json::json!(r.chapters),
+            "speakers" => serde_json::json!(r.speakers),
+            "keywords" => serde_json::json!(r.keywords),
+            "signals" => serde_json::json!(r.signals),
             _ => continue,
         };
         v.push((s.clone(), d));
@@ -1090,6 +1291,10 @@ pub fn stored_result(db: &Db, meeting_id: &str) -> Result<AiResult> {
             "decisions" => r.decisions = serde_json::from_value(s.data).unwrap_or_default(),
             "actions" => r.action_items = serde_json::from_value(s.data).unwrap_or_default(),
             "open_questions" => r.open_questions = serde_json::from_value(s.data).unwrap_or_default(),
+            "chapters" => r.chapters = serde_json::from_value(s.data).unwrap_or_default(),
+            "speakers" => r.speakers = serde_json::from_value(s.data).unwrap_or_default(),
+            "keywords" => r.keywords = serde_json::from_value(s.data).unwrap_or_default(),
+            "signals" => r.signals = serde_json::from_value(s.data).unwrap_or_default(),
             _ => {}
         }
     }
@@ -1319,6 +1524,45 @@ pub fn result_markdown(r: &AiResult, email: Option<&Email>) -> String {
         }
         s.push('\n');
     }
+    if !r.chapters.is_empty() {
+        s.push_str("## 章节\n\n");
+        for (i, c) in r.chapters.iter().enumerate() {
+            s.push_str(&format!(
+                "{}. {} ({}–{}){}\n",
+                i + 1,
+                c.title,
+                crate::model::fmt_line_no(c.start_line),
+                crate::model::fmt_line_no(c.end_line),
+                if c.summary.is_empty() { String::new() } else { format!("：{}", c.summary) }
+            ));
+        }
+        s.push('\n');
+    }
+    if !r.speakers.is_empty() {
+        s.push_str("## 发言人观点\n\n");
+        for sp in &r.speakers {
+            s.push_str(&format!("**{}**\n\n", sp.speaker));
+            for p in &sp.points {
+                s.push_str(&format!("- {}{}\n", p.text, ln(&p.evidence)));
+            }
+            s.push('\n');
+        }
+    }
+    if !r.keywords.is_empty() {
+        s.push_str(&format!("## 关键词\n\n{}\n\n", r.keywords.iter().map(|k| k.term.as_str()).collect::<Vec<_>>().join("、")));
+    }
+    if !r.signals.is_empty() {
+        s.push_str("## 分歧与风险提示\n\n");
+        for x in &r.signals {
+            let lv = match x.level.as_str() {
+                "high" => "高",
+                "low" => "低",
+                _ => "中",
+            };
+            s.push_str(&format!("- [{lv}] {}{}\n", x.text, ln(&x.evidence)));
+        }
+        s.push('\n');
+    }
     if let Some(e) = email {
         s.push_str(&format!("## 会后邮件草稿\n\n主题：{}\n\n{}\n", e.subject, e.body));
     }
@@ -1402,6 +1646,20 @@ mod tests {
             ],
             open_questions: vec![OpenQuestion { text: "预算".into(), owner: "王五".into(), evidence: vec![4] }],
             risks: vec![],
+            chapters: vec![
+                Chapter { title: "后段".into(), summary: String::new(), start_line: 3, end_line: 0 },
+                Chapter { title: "开场".into(), summary: "s".into(), start_line: 2, end_line: 99 },
+            ],
+            speakers: vec![
+                SpeakerPoints { speaker: "说话人2".into(), points: vec![EvidenceItem { text: "预算未定".into(), evidence: vec![4] }] },
+                SpeakerPoints { speaker: "路人".into(), points: vec![EvidenceItem { text: "x".into(), evidence: vec![1] }] },
+            ],
+            keywords: vec![
+                Keyword { term: "方案B".into(), kind: "weird".into(), lines: vec![] },
+                Keyword { term: "方案b".into(), kind: "term".into(), lines: vec![] },
+                Keyword { term: "不存在的词".into(), kind: "term".into(), lines: vec![] },
+            ],
+            signals: vec![Signal { kind: "x".into(), level: "y".into(), text: "预算有分歧".into(), evidence: vec![4] }],
         };
         let v = validate(r, &segs(), None);
         assert_eq!(v.topics.len(), 1);
@@ -1411,6 +1669,13 @@ mod tests {
         assert_eq!(v.action_items[0].owner, "张伟");
         assert_eq!(v.action_items[1].owner, OWNER_TBD);
         assert_eq!(v.open_questions[0].owner, "");
+        // Chapters sorted and contiguous over lines 1..=4.
+        assert_eq!(v.chapters.iter().map(|c| (c.start_line, c.end_line)).collect::<Vec<_>>(), vec![(1, 2), (3, 4)]);
+        assert_eq!(v.chapters[0].title, "开场");
+        assert_eq!(v.speakers.len(), 1);
+        assert_eq!(v.keywords.len(), 1);
+        assert_eq!((v.keywords[0].kind.as_str(), v.keywords[0].lines.clone()), ("other", vec![3]));
+        assert_eq!((v.signals[0].kind.as_str(), v.signals[0].level.as_str()), ("risk", "medium"));
     }
 
     #[test]
@@ -1479,7 +1744,7 @@ mod tests {
         assert_eq!(r.action_items[0].owner, "张伟");
         {
             let db = db.lock().unwrap();
-            assert_eq!(sections(&db, "m").unwrap().len(), 4);
+            assert_eq!(sections(&db, "m").unwrap().len(), TRANSCRIPT_SECTIONS.len());
             assert_eq!(stored_result(&db, "m").unwrap(), r);
             let mins = db.latest_summary("m").unwrap().unwrap().3;
             assert_eq!(mins.decisions[0].text, "采用方案B（成本更低）");

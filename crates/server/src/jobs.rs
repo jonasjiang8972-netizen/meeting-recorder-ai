@@ -371,6 +371,8 @@ async fn summarize(state: &Shared, id: &str) -> Result<()> {
     if !crate::ai::auto_enabled(state) {
         template.sections.clear();
     }
-    mra_core::ai::process_meeting(&db, client_ref, id, None, &opt, template, progress).await?;
+    // PRD 5.10 B3: the server's glossary feeds refine and dictionary fixes.
+    let glossary = crate::insight::glossary(state);
+    mra_core::ai::process_meeting(&db, client_ref, id, glossary.as_ref(), &opt, template, progress).await?;
     Ok(())
 }

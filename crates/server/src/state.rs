@@ -62,6 +62,7 @@ pub fn init_server_tables(db: &Db) -> Result<()> {
     db.conn.execute_batch(SERVER_SCHEMA)?;
     db.conn.execute_batch(crate::translate::SCHEMA)?;
     db.conn.execute_batch(crate::live::SCHEMA)?;
+    crate::insight::ensure_domain(db)?;
     // Additive columns for servers deployed before they existed.
     let cols: Vec<String> = db
         .conn

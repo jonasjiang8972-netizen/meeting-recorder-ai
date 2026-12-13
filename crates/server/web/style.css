@@ -165,3 +165,25 @@ table.prices input, table.prices select { padding: 5px 8px; }
 .day { flex: 1; height: 100%; display: flex; align-items: flex-end; background: var(--hover); border-radius: 4px; }
 .day .b { width: 100%; background: var(--accent); border-radius: 4px; min-height: 0; }
 table.prices select { min-width: 88px; }
+
+/* PRD 5.10 */
+.chbar { position: relative; height: 26px; margin: 12px 0 4px; background: var(--hover); border-radius: 8px; overflow: hidden; }
+.chbar .ch { position: absolute; top: 0; bottom: 0; border-right: 2px solid var(--panel); background: var(--accent-weak); cursor: pointer; overflow: hidden; }
+.chbar .ch span { font-size: 11px; padding: 0 6px; line-height: 26px; white-space: nowrap; color: var(--accent); }
+.chbar .ch:hover, .chbar .ch.now { background: var(--accent); }
+.chbar .ch:hover span, .chbar .ch.now span { color: #fff; }
+.chbar .sig { position: absolute; top: 0; width: 4px; height: 26px; margin-left: -2px; cursor: pointer; opacity: .9; }
+ol.chapters { margin: 0; padding-left: 22px; } ol.chapters li { margin: 6px 0; } ol.chapters .row { gap: 8px; }
+.talk .trow { display: grid; grid-template-columns: 110px 1fr 44px auto; gap: 10px; align-items: center; margin: 4px 0; }
+.talk .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.talk .tb { background: var(--hover); border-radius: 4px; }
+.kws { gap: 6px; flex-wrap: wrap; } .chip.kw, .chip.gh { cursor: pointer; } .chip.kw:hover { border-color: var(--accent); }
+.chip .kwadd { border: none; background: none; color: var(--accent); padding: 0 0 0 2px; cursor: pointer; }
+.chip.sigc { background: transparent; border-color: currentColor; }
+mark { background: #f6e3a6; border-radius: 3px; padding: 0 1px; }
+.qa .qturn { border-top: 1px solid var(--line); padding: 8px 0; }
+.qa .q { font-weight: 600; display: flex; align-items: center; gap: 6px; } .qa .q button { margin-left: auto; }
+.qa .a { margin-top: 4px; white-space: pre-wrap; }
+.qa form input { flex: 1; }
+ol.ctl { margin: 0; padding-left: 22px; } ol.ctl > li { margin: 8px 0; } ol.ctl .row { gap: 10px; }
+@media (max-width: 700px) { .talk .trow { grid-template-columns: 80px 1fr 40px; } .talk .trow .tiny { display: none; } }

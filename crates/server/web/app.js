@@ -194,7 +194,7 @@ const ICON = {
 };
 
 // ---------------- routing ----------------
-function route() { const h = location.hash.replace(/^#\/?/, ''); const [p, id] = h.split('/'); return { page: p || 'library', id }; }
+function route() { const h = location.hash.replace(/^#\/?/, ''); const [p, id, arg] = h.split('/'); return { page: p || 'library', id, arg }; }
 window.addEventListener('hashchange', () => render());
 
 async function boot() {
@@ -219,6 +219,8 @@ function renderShell() {
       <button class="primary new" id="bnew">＋ ${esc(T('newMeeting'))}</button>
       <div class="nav">
         <a href="#/library" data-p="library"><span class="ico">${ICON.lib}</span>${esc(T('library'))}</a>
+        <a href="#/cross" data-p="cross"><span class="ico">${ICON.cross}</span>${esc(T('cross'))}</a>
+        <a href="#/glossary" data-p="glossary"><span class="ico">${ICON.book}</span>${esc(T('glossary'))}</a>
         <a href="#/usage" data-p="usage"><span class="ico">${ICON.usage}</span>${esc(T('usagePage'))}</a>
         <a href="#/storage" data-p="storage"><span class="ico">${ICON.disk}</span>${esc(T('storage'))}</a>
         <a href="#/settings" data-p="settings"><span class="ico">${ICON.gear}</span>${esc(T('settings'))}</a>
@@ -240,11 +242,13 @@ function render() {
   renderRecent();
   const main = $('#main'); if (!main) return;
   const menu = `<button class="ghost menu-btn" onclick="document.getElementById('side').classList.add('open')">☰</button>`;
-  if (r.page === 'm' && r.id) return openMeeting(r.id, main, menu);
+  if (r.page === 'm' && r.id) return openMeeting(r.id, main, menu, r.arg);
   S.detail = null;
   if (r.page === 'new') return renderNew(main, menu);
   if (r.page === 'storage') return renderStorage(main, menu);
   if (r.page === 'usage') return renderUsage(main, menu);
+  if (r.page === 'cross') return renderCross(main, menu, r.id);
+  if (r.page === 'glossary') return renderGlossary(main, menu);
   if (r.page === 'settings') return renderSettings(main, menu);
   renderLibrary(main, menu);
 }
@@ -352,7 +356,7 @@ function renderBatch() {
   if (!S.sel.size) { el.innerHTML = ''; return; }
   const ids = [...S.sel];
   el.innerHTML = `<div class="batchbar row"><b>${esc(T('selected', { n: ids.length }))}</b><a id="bclr" class="small">${esc(T('clearSel'))}</a><span class="spacer"></span>
-    <button id="btag">${esc(T('addTag'))}</button><button id="buntag">${esc(T('removeTag'))}</button><button id="bexp">${esc(T('exportZip'))}</button>
+    <button id="btag">${esc(T('addTag'))}</button><button id="buntag">${esc(T('removeTag'))}</button><button id="bexp">${esc(T('exportZip'))}</button><button id="bsum" ${ids.length < 2 ? 'disabled' : ''}>${esc(T('sumSel'))}</button>
     <button id="bregen">${esc(T('regenerate'))}</button><button id="bretr">${esc(T('retranscribe'))}</button>
     <button id="bdelaudio">${esc(T('deleteAudio'))}</button><button id="bdel" class="danger">${esc(T('del'))}</button></div>`;
   const run = async (action, extra = {}) => {
@@ -368,6 +372,7 @@ function renderBatch() {
   $('#bdelaudio').onclick = async () => { if (await confirmBox(T('confirmDelAudio', { n: ids.length }))) run('delete_audio'); };
   $('#bdel').onclick = async () => { if (await confirmBox(T('confirmDel', { n: ids.length }))) run('delete'); };
   $('#bexp').onclick = () => exportDialog(ids);
+  $('#bsum').onclick = () => { location.hash = '#/cross/' + encodeURIComponent('ids:' + ids.join(',')); };
 }
 
 function exportDialog(ids) {
@@ -513,11 +518,12 @@ function uploadMeeting({ file, mic, system, ext, meta }) {
 }
 
 // ---------------- meeting detail ----------------
-async function openMeeting(id, main, menu) {
+async function openMeeting(id, main, menu, line) {
   if (!S.detail || S.detail.meeting.id !== id) { S.tab = 'ai'; S.tlView = ''; S.tl = {}; S.ai = null; S.aiTpl = ''; }
   S.menu = menu;
   try { S.detail = await api('/api/meetings/' + id); } catch (e) { location.hash = '#/library'; return; }
   renderDetail(); schedulePoll();
+  if (line && /^\d+$/.test(line)) setTimeout(() => jumpTo(+line), 50);
 }
 
 async function refresh() { S.detail = await api('/api/meetings/' + S.detail.meeting.id); if (S.ai && S.ai.id === S.detail.meeting.id) await loadAi(S.ai.id); await loadList(); renderRecent(); renderDetail(); }
@@ -549,6 +555,7 @@ function renderDetail() {
     ${tracks.length ? `<div class="player">${tracks.length > 1 ? `<select id="trk" style="width:auto">${tracks.map((t) => `<option value="${t.kind}" ${t.kind === keepSrc ? 'selected' : ''}>${esc(T(t.kind))}</option>`).join('')}</select>` : ''}
       <audio id="aud" controls preload="metadata"></audio></div>` : ''}
     ${tlBar(d)}
+    <div id="chbar"></div>
     <div class="tabs">${['ai', 'minutes', 'transcript', 'analysis', ...(d.live_captions ? ['liveCaps'] : []), 'files'].map((t) => `<button data-t="${t}" class="${S.tab === t ? 'active' : ''}">${esc(T(t))}</button>`).join('')}</div>
     <div id="tabbody"></div></div>`;
   if (tracks.length) {
@@ -568,6 +575,7 @@ function renderDetail() {
     try { await api('/api/meetings/' + m.id, { method: 'DELETE' }); await loadList(); location.hash = '#/library'; } catch (e) { toast(e.message); } };
   bindTlBar(d);
   renderTab();
+  renderChBar();
 }
 
 // ---- translation (PRD 5.8) ----
@@ -847,7 +855,7 @@ async function renderAi(body, d) {
       <label class="small muted">${esc(T('meetingType'))} <select id="aitpl" style="width:auto">${a.templates.map((t) => `<option value="${esc(t.id)}" ${t.id === tpl.id ? 'selected' : ''}>${esc(t.name)}${t.builtin ? '' : ' ✎'}</option>`).join('')}</select></label>
       <a class="small" id="aimgr">${esc(T('manageTpl'))}</a><span class="spacer"></span>
       <span class="muted tiny">${esc(a.model || '')}${a.price ? ` · ${fmtMoney(a.price.input, a.price.currency)} / ${fmtMoney(a.price.output, a.price.currency)} per 1M` : ''}</span></div>
-      <div class="row" style="margin-top:8px">${['topics', 'decisions', 'actions', 'open_questions', 'email'].map((s) => `<label class="small switch"><input type="checkbox" class="aisec" value="${s}" ${has(s) ? 'checked' : ''}> ${esc(T('sec_' + s))}</label>`).join('')}
+      <div class="row" style="margin-top:8px">${ALLSEC.map((s) => `<label class="small switch"><input type="checkbox" class="aisec" value="${s}" ${has(s) ? 'checked' : ''}> ${esc(T('sec_' + s))}</label>`).join('')}
         <span class="spacer"></span><button class="primary" id="aigo" ${blocked ? 'disabled' : ''}>${esc(T('aiGenerate'))}…</button></div>
       ${p && p.running ? `<div class="small" style="margin-top:8px">${esc(T('aiRunning'))} · ${p.sections.map((s) => esc(T('sec_' + s))).join('、')} ${p.total ? Math.round(100 * p.done / p.total) : 0}%</div><div class="progress"><div style="width:${p.total ? 100 * p.done / p.total : 5}%"></div></div>` : ''}
       ${p && !p.running && p.error ? `<p class="error small">${esc(T('aiFailed'))}${esc(p.error)}</p>` : ''}</div>
@@ -869,6 +877,7 @@ async function renderAi(body, d) {
     ${email ? `<div class="card">${head('email', `<a class="small" id="ecopy">${esc(T('copy'))}</a>`)}
       <label class="f">${esc(T('subject'))}</label><input type="text" id="esub" value="${esc(email.subject)}">
       <textarea id="ebody" rows="12" style="margin-top:8px">${esc(email.body)}</textarea><p class="muted tiny">${esc(T('emailNote'))}</p></div>` : ''}
+    ${aiExtraCards(a, d, head)}
     ${a.usage.length ? `<div class="card"><h3>${esc(T('meetingUsage'))}</h3>${usageTable(a.usage, true)}<p class="muted tiny">${esc(T('estBill'))}</p></div>` : ''}`;
   $$('a.ev', body).forEach((x) => x.onclick = () => jumpTo(+x.dataset.line));
   $$('[data-seek]', body).forEach((x) => x.onclick = () => seek(+x.dataset.seek));
@@ -890,6 +899,7 @@ async function renderAi(body, d) {
     $('#acopy').onclick = () => { const md = rows().filter((x) => x.task).map((x) => `- [${x.done ? 'x' : ' '}] ${x.task}${x.owner ? ' @' + x.owner : ''}${x.due ? ` (${x.due})` : ''}`).join('\n'); copyText(md); };
   }
   if (email) $('#ecopy').onclick = () => copyText(`${T('subject')}: ${$('#esub').value}\n\n${$('#ebody').value}`);
+  bindAiExtra(body, d, id);
 }
 
 function copyText(s) {
@@ -948,7 +958,7 @@ function templatesDialog(onChange) {
     $('#tplnew', bg).onclick = () => editTpl(bg, r, null);
   };
   const editTpl = (bg, r, t) => {
-    t = t || { name: '', sections: ['topics', 'decisions', 'actions', 'open_questions', 'email'], instructions: '', email_tone: 'formal' };
+    t = t || { name: '', sections: ALLSEC.slice(), instructions: '', email_tone: 'formal' };
     $('#tplbody', bg).innerHTML = `<label class="f">${esc(T('tplName'))}</label><input type="text" id="tn" value="${esc(t.name)}">
       <label class="f">${esc(T('tplSections'))}</label><div class="row">${r.sections.map((s) => `<label class="small switch"><input type="checkbox" class="ts" value="${s}" ${t.sections.includes(s) ? 'checked' : ''}> ${esc(T('sec_' + s))}</label>`).join('')}</div>
       <label class="f">${esc(T('tone'))}</label><select id="tt" style="width:auto">${['formal', 'brief'].map((x) => `<option value="${x}" ${x === t.email_tone ? 'selected' : ''}>${esc(T('tone_' + x))}</option>`).join('')}</select>
@@ -1019,3 +1029,177 @@ async function aiSettingsCard(el) {
 }
 
 boot().catch((e) => { document.body.textContent = 'Error: ' + e.message; });
+
+// ---------------- AI second batch (PRD 5.10) ----------------
+Object.assign(STR, {
+  sec_chapters: ['章节', 'チャプター', 'Chapters'], sec_speakers: ['发言分析', '発言分析', 'Speakers'], sec_keywords: ['关键词', 'キーワード', 'Keywords'],
+  sec_signals: ['风险与分歧', 'リスクと対立', 'Risks & disagreements'],
+  'f_ai:qa': ['会议问答', '会議 Q&A', 'Meeting Q&A'], 'f_ai:cross': ['项目汇总', 'プロジェクトまとめ', 'Project summary'],
+  talkShare: ['发言时长占比（本地统计，不花费用）', '発言時間の割合（ローカル集計・無料）', 'Talk time (local, free)'], turns: ['次发言', '回', 'turns'], longest: ['最长', '最長', 'longest'],
+  sig_disagreement: ['分歧', '意見の相違', 'Disagreement'], sig_risk: ['风险', 'リスク', 'Risk'], sig_concern: ['顾虑', '懸念', 'Concern'], sig_tension: ['紧张', '緊張', 'Tension'],
+  lvl_high: ['高', '高', 'High'], lvl_medium: ['中', '中', 'Medium'], lvl_low: ['低', '低', 'Low'],
+  kw_term: ['术语', '用語', 'Term'], kw_person: ['人名', '人名', 'Person'], kw_org: ['机构', '組織', 'Org'], kw_product: ['产品', '製品', 'Product'], kw_other: ['其他', 'その他', 'Other'],
+  addGlossary: ['+词库', '+用語集', '+Glossary'], inGlossary: ['已在词库', '登録済み', 'In glossary'], glossaryHits: ['词库命中', '用語集ヒット', 'Glossary hits'],
+  kwHint: ['点关键词可在转写里高亮出现位置。', 'キーワードをクリックすると文字起こしで強調表示します。', 'Click a keyword to highlight it in the transcript.'],
+  qaTitle: ['问这场会议', 'この会議に質問', 'Ask this meeting'], qaPh: ['例如：预算最后定了多少？谁负责上线？', '例：予算はいくらに決まった？', 'e.g. What budget was agreed?'],
+  qaAsk: ['提问', '質問', 'Ask'], qaEach: ['每问约 {v}', '1 問あたり約 {v}', 'About {v} per question'], qaNotFound: ['会议中没有提到', '会議では言及されていません', 'Not mentioned in the meeting'],
+  qaClear: ['清空问答', '履歴を消去', 'Clear history'], qaOnly: ['只根据本场转写回答，每条回答都带出处。', 'この会議の文字起こしだけを根拠に、出典つきで答えます。', 'Answers only from this transcript, with sources.'],
+  qaConfirm: ['这次提问预估 {v}，超过了确认金额，继续吗？', '今回の質問は約 {v} で確認金額を超えます。続けますか？', 'This question is estimated at {v}, above your confirmation amount. Continue?'],
+  cross: ['项目汇总', 'プロジェクトまとめ', 'Project summary'], glossary: ['词库', '用語集', 'Glossary'],
+  crossIntro: ['按标签或手动挑选，把多场会议的 AI 结果汇总成一份项目进展。只读取各场已生成的 AI 结果，不重读全文。', 'タグまたは手動選択で、複数会議の AI 結果をまとめます。', 'Combine the AI results of several meetings, by tag or by hand.'],
+  byTag: ['按标签', 'タグで選ぶ', 'By tag'], pickTag: ['选择标签…', 'タグを選択…', 'Pick a tag…'], byPick: ['在会议库勾选会议后点“汇总所选”。', 'ライブラリで会議を選び「まとめる」を押してください。', 'Or select meetings in the Library and press “Summarize selected”.'],
+  members: ['包含的会议', '対象の会議', 'Meetings'], noAi: ['无 AI 结果，跳过', 'AI 結果なし・除外', 'No AI result, skipped'],
+  runCross: ['生成汇总…', 'まとめを生成…', 'Summarize…'], crossStale: ['会议有变化，可重新汇总', '会議が更新されています', 'Meetings changed since this summary'],
+  overview: ['总体进展', '全体の進捗', 'Overview'], timeline: ['时间线', 'タイムライン', 'Timeline'], actionTrack: ['待办跟踪', 'ToDo 追跡', 'Action tracking'],
+  st_open: ['未完成', '未完了', 'Open'], st_done: ['已完成', '完了', 'Done'], st_maybe_done: ['可能已完成', '完了の可能性', 'Maybe done'],
+  needTwo: ['至少要有两场带 AI 结果的会议。', 'AI 結果のある会議が 2 件以上必要です。', 'Needs at least two meetings with AI results.'],
+  sumSel: ['汇总所选', '選択をまとめる', 'Summarize selected'],
+  glossaryIntro: ['这里的词条会用于转写精修和词典纠错，也能在会议的关键词里一键加入。', 'ここの用語は文字起こしの校正に使われます。', 'Terms here are used to correct transcripts.'],
+  term: ['词条', '用語', 'Term'], aliases: ['别名（用 | 分隔）', '別名（| 区切り）', 'Aliases (| separated)'], note: ['备注', 'メモ', 'Note'], source: ['来源', '出典', 'Source'],
+  importCsv: ['导入 CSV', 'CSV 取り込み', 'Import CSV'], exportCsv2: ['导出 CSV', 'CSV 書き出し', 'Export CSV'], addTerm: ['添加', '追加', 'Add'],
+  imported: ['已导入 {n} 条', '{n} 件取り込みました', 'Imported {n}'], noTerms: ['词库还是空的。', '用語集は空です。', 'No terms yet.'],
+  src_user: ['手动', '手動', 'Manual'], src_learned: ['来自会议', '会議から', 'From meeting'], src_import: ['导入', '取り込み', 'Import'],
+});
+STR.cross_nav = STR.cross;
+const ALLSEC = ['topics', 'decisions', 'actions', 'open_questions', 'chapters', 'speakers', 'keywords', 'signals', 'email'];
+ICON.cross = svg('<path d="M4 6h16M4 12h10M4 18h6"/><circle cx="18" cy="16" r="3"/>');
+ICON.book = svg('<path d="M4 4h11a3 3 0 0 1 3 3v13H7a3 3 0 0 1-3-3z"/><path d="M4 17a3 3 0 0 1 3-3h11"/>');
+const SIG_COLOR = { high: '#c0392b', medium: '#d68a1a', low: '#8a8a7a' };
+
+// Chapter + signal bar shown above the tabs.
+async function renderChBar() {
+  const el = $('#chbar'), d = S.detail; if (!el || !d) return;
+  if (!S.ai || S.ai.id !== d.meeting.id) { try { await loadAi(d.meeting.id); } catch (e) { return; } }
+  const sec = S.ai.sections, chs = (sec.chapters && sec.chapters.data) || [], sigs = (sec.signals && sec.signals.data) || [];
+  const segAt = (l) => d.segments.find((s) => s.line_no === l);
+  const total = Math.max(1, d.meeting.duration_ms || (d.segments.length ? d.segments[d.segments.length - 1].end_ms : 1));
+  if (!chs.length && !sigs.length) { el.innerHTML = ''; return; }
+  const parts = chs.map((c, i) => { const a = segAt(c.start_line), b = segAt(c.end_line); if (!a) return null;
+    const s = a.start_ms, e = i + 1 < chs.length && segAt(chs[i + 1].start_line) ? segAt(chs[i + 1].start_line).start_ms : (b ? b.end_ms : total);
+    return { i, c, s, e }; }).filter(Boolean);
+  el.innerHTML = `<div class="chbar">${parts.map((p) => `<div class="ch" data-s="${p.s}" data-e="${p.e}" style="left:${100 * p.s / total}%;width:${Math.max(0.5, 100 * (p.e - p.s) / total)}%" title="${esc(p.i + 1 + '. ' + p.c.title)}"><span>${esc(p.c.title)}</span></div>`).join('')}
+    ${sigs.map((x) => { const sg = segAt((x.evidence || [])[0]); if (!sg) return ''; return `<div class="sig" data-s="${sg.start_ms}" style="left:${100 * sg.start_ms / total}%;background:${SIG_COLOR[x.level] || SIG_COLOR.low}" title="${esc(T('sig_' + x.kind) + ' · ' + x.text)}"></div>`; }).join('')}</div>`;
+  $$('[data-s]', el).forEach((x) => x.onclick = () => { const ms = +x.dataset.s; if ($('#aud')) seek(ms); else { const sg = d.segments.find((s) => s.start_ms >= ms); if (sg) jumpTo(sg.line_no); } });
+  const a = $('#aud');
+  if (a && !a.dataset.chb) { a.dataset.chb = '1'; a.addEventListener('timeupdate', () => { const ms = a.currentTime * 1000;
+    $$('#chbar .ch').forEach((c) => c.classList.toggle('now', +c.dataset.s <= ms && ms < +c.dataset.e)); }); }
+}
+
+function showTerm(term, lines) {
+  S.tab = 'transcript'; $$('.tabs button').forEach((x) => x.classList.toggle('active', x.dataset.t === 'transcript')); renderTab();
+  const needle = esc(term); let first = null;
+  for (const l of lines || []) { const row = document.getElementById(lineId(l)); if (!row) continue; const t = $('.txt', row);
+    if (t.innerHTML.includes(needle)) t.innerHTML = t.innerHTML.split(needle).join(`<mark>${needle}</mark>`); else row.classList.add('flash');
+    first = first || row; }
+  if (first) first.scrollIntoView({ block: 'center' });
+}
+
+function aiExtraCards(a, d, head) {
+  const sec = a.sections, x = a.extras || {}; const segAt = (l) => d.segments.find((s) => s.line_no === l);
+  const chs = sec.chapters && sec.chapters.data, spk = sec.speakers && sec.speakers.data, kws = sec.keywords && sec.keywords.data, sig = sec.signals && sec.signals.data;
+  const talk = x.talk || []; const known = new Set(x.glossary_terms || []);
+  const maxShare = Math.max(0.01, ...talk.map((t) => t.share));
+  const qe = x.qa_estimate;
+  let h = '';
+  if (chs) h += `<div class="card">${head('chapters')}<ol class="chapters">${chs.map((c) => { const s = segAt(c.start_line);
+    return `<li><div class="row"><b>${esc(c.title)}</b>${s ? `<a class="ts num" data-seek="${s.start_ms}" data-line="${c.start_line}">${fmtTs(s.start_ms)}</a>` : ''}</div>${c.summary ? `<div class="muted small">${esc(c.summary)}</div>` : ''}</li>`; }).join('')}</ol></div>`;
+  if (talk.length || spk) h += `<div class="card">${spk ? head('speakers') : `<h3>${esc(T('sec_speakers'))}</h3>`}
+    ${talk.length ? `<p class="muted tiny" style="margin:0 0 6px">${esc(T('talkShare'))}</p><div class="talk">${talk.map((t) => `<div class="trow"><span class="nm">${esc(t.speaker)}</span>
+      <div class="tb"><div class="bar" style="width:${Math.round(100 * t.share / maxShare)}%"></div></div><span class="num small">${Math.round(100 * t.share)}%</span>
+      <span class="muted tiny num">${esc(fmtSecs(t.ms / 1000))} · ${t.turns} ${esc(T('turns'))} · ${esc(T('longest'))} ${esc(fmtSecs(t.longest_ms / 1000))}</span></div>`).join('')}</div>` : ''}
+    ${(spk || []).map((p) => `<h4>${esc(p.speaker)}</h4><ul class="items">${p.points.map((c) => `<li>${esc(c.text)}${evLinks(c.evidence)}</li>`).join('') || '<li class="muted">—</li>'}</ul>`).join('')}</div>`;
+  if (kws) h += `<div class="card">${head('keywords')}<p class="muted tiny" style="margin:0 0 8px">${esc(T('kwHint'))}</p><div class="row kws">${kws.map((k, i) => `<span class="chip kw" data-k="${i}">${esc(k.term)}
+      <span class="tiny muted">${esc(T('kw_' + (k.kind || 'other')))} · ${k.lines.length}</span>${known.has(k.term) ? `<span class="tiny" title="${esc(T('inGlossary'))}">✓</span>` : `<button class="kwadd" data-k="${i}" title="${esc(T('addGlossary'))}">＋</button>`}</span>`).join('')}</div>
+    ${(x.glossary_hits || []).length ? `<h4>${esc(T('glossaryHits'))}</h4><div class="row kws">${x.glossary_hits.map((g, i) => `<span class="chip tag gh" data-g="${i}">${esc(g.term)} · ${g.lines.length}</span>`).join('')}</div>` : ''}</div>`;
+  else if ((x.glossary_hits || []).length) h += `<div class="card"><h3>${esc(T('glossaryHits'))}</h3><div class="row kws">${x.glossary_hits.map((g, i) => `<span class="chip tag gh" data-g="${i}">${esc(g.term)} · ${g.lines.length}</span>`).join('')}</div></div>`;
+  if (sig) h += `<div class="card">${head('signals')}<ul class="items">${sig.map((s) => `<li><span class="chip sigc" style="color:${SIG_COLOR[s.level] || SIG_COLOR.low}">${esc(T('sig_' + s.kind))} · ${esc(T('lvl_' + s.level))}</span> ${esc(s.text)}${evLinks(s.evidence)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>`;
+  if (!a.local_only) h += `<div class="card qa"><div class="row ai-h"><h3>${esc(T('qaTitle'))}</h3><span class="muted tiny">${esc(T('qaOnly'))}</span><span class="spacer"></span>
+      ${qe && qe.cost ? `<span class="muted tiny">${esc(T('qaEach', { v: fmtMoney(qe.cost[1], qe.currency) }))}</span>` : ''}
+      ${(x.qa || []).length ? `<a class="small" id="qaclr">${esc(T('qaClear'))}</a>` : ''}</div>
+    <div class="qalist">${(x.qa || []).map((q) => `<div class="qturn"><div class="q">${esc(q.question)}<button class="ghost small qadel" data-q="${q.id}">×</button></div>
+      <div class="a">${q.answer.not_found ? `<span class="muted">${esc(T('qaNotFound'))}</span>` : esc(q.answer.answer)}${evLinks(q.answer.evidence)}</div></div>`).join('')}</div>
+    <form id="qaf" class="row" style="margin-top:8px"><input type="text" id="qaq" placeholder="${esc(T('qaPh'))}" ${!a.has_key ? 'disabled' : ''}><button class="primary" ${!a.has_key ? 'disabled' : ''}>${esc(T('qaAsk'))}</button></form></div>`;
+  return h;
+}
+
+function bindAiExtra(body, d, id) {
+  const a = S.ai, sec = a.sections, x = a.extras || {};
+  const kws = sec.keywords && sec.keywords.data;
+  $$('.chip.kw', body).forEach((c) => c.onclick = (e) => { if (e.target.closest('.kwadd')) return; const k = kws[+c.dataset.k]; showTerm(k.term, k.lines); });
+  $$('.kwadd', body).forEach((b) => b.onclick = async () => { const k = kws[+b.dataset.k];
+    try { await post('/api/glossary', { term: k.term, from_meeting: id }); toast(T('saved')); await loadAi(id); renderAi(body, d); } catch (e) { toast(e.message); } });
+  $$('.gh', body).forEach((c) => c.onclick = () => { const g = x.glossary_hits[+c.dataset.g]; showTerm(g.term, g.lines); });
+  if ($('#qaf', body)) $('#qaf', body).onsubmit = async (e) => { e.preventDefault(); const q = $('#qaq', body).value.trim(); if (!q) return;
+    const btn = $('#qaf button', body); btn.disabled = true; btn.textContent = '…';
+    const go = async (confirm) => { try { await post(`/api/meetings/${id}/ai/ask`, { question: q, confirm }); await loadAi(id); renderAi(body, d); setTimeout(() => $('#qaq')?.focus(), 0); }
+      catch (err) { if (err.status === 409 && err.data && err.data.need === 'confirm') { const ee = err.data.estimate;
+          if (await confirmBox(T('qaConfirm', { v: fmtMoney(ee.cost[1], ee.currency) }), false)) return go(true); }
+        else toast(err.message, 5000); btn.disabled = false; btn.textContent = T('qaAsk'); } };
+    go(false); };
+  $$('.qadel', body).forEach((b) => b.onclick = async () => { await api(`/api/meetings/${id}/ai/qa?id=${b.dataset.q}`, { method: 'DELETE' }); await loadAi(id); renderAi(body, d); });
+  if ($('#qaclr', body)) $('#qaclr', body).onclick = async () => { if (!(await confirmBox(T('qaClear') + '?'))) return; await api(`/api/meetings/${id}/ai/qa`, { method: 'DELETE' }); await loadAi(id); renderAi(body, d); };
+  renderChBar();
+}
+
+// ---- project summary page: #/cross/tag:<tag> or #/cross/ids:<a,b> ----
+async function renderCross(main, menu, arg) {
+  const sel = decodeURIComponent(arg || ''); const q = sel.startsWith('tag:') ? 'tag=' + encodeURIComponent(sel.slice(4)) : sel.startsWith('ids:') ? 'ids=' + encodeURIComponent(sel.slice(4)) : '';
+  main.innerHTML = `<div class="page"><div class="head">${menu}<h2>${esc(T('cross'))}</h2></div><p class="muted">…</p></div>`;
+  let c; try { c = await api('/api/cross' + (q ? '?' + q : '')); } catch (e) { main.innerHTML = `<div class="page"><div class="head">${menu}<h2>${esc(T('cross'))}</h2></div><p class="error">${esc(e.message)}</p></div>`; return; }
+  if (route().page !== 'cross') return;
+  const r = c.stored && c.stored.result, p = c.progress;
+  const titleOf = (mid) => ((c.members || []).find((m) => m.id === mid) || {}).title || mid.slice(0, 8);
+  const refs = (rs) => (rs || []).map((x) => `<a class="ev" href="#/m/${esc(x.meeting_id)}/${x.line}" title="${esc(titleOf(x.meeting_id))}">${esc(titleOf(x.meeting_id).slice(0, 10))} ${lineId(x.line)}</a>`).join('');
+  const ok = (c.members || []).filter((m) => m.has_ai).length;
+  main.innerHTML = `<div class="page"><div class="head">${menu}<h2>${esc(T('cross'))}</h2></div>
+    <p class="muted small">${esc(T('crossIntro'))}</p>
+    <div class="card"><div class="row"><label class="small muted">${esc(T('byTag'))} <select id="ctag" style="width:auto"><option value="">${esc(T('pickTag'))}</option>
+      ${c.tags.map((t) => `<option ${sel === 'tag:' + t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></label>
+      <span class="muted tiny">${esc(T('byPick'))}</span></div>
+    ${c.members ? `<h4>${esc(T('members'))} (${ok}/${c.members.length})</h4><ul class="items">${c.members.map((m) => `<li><a href="#/m/${esc(m.id)}">${esc(m.title)}</a> <span class="muted tiny">${esc(fmtDate(m.started_at))}</span>${m.has_ai ? '' : ` <span class="chip warn">${esc(T('noAi'))}</span>`}</li>`).join('')}</ul>
+      <div class="row" style="margin-top:8px">${ok < 2 ? `<span class="muted small">${esc(T('needTwo'))}</span>` : c.estimate && c.estimate.cost ? `<span class="muted small">${esc(T('estCost'))} ${fmtMoney(c.estimate.cost[0], c.estimate.currency)} – ${fmtMoney(c.estimate.cost[1], c.estimate.currency)} · ${c.estimate.calls} ${esc(T('calls'))}</span>` : ''}
+        <span class="spacer"></span>${r && c.stale ? `<span class="chip warn">${esc(T('crossStale'))}</span>` : ''}<button class="primary" id="crun" ${ok < 2 || (p && p.running) || !S.me ? 'disabled' : ''}>${esc(T('runCross'))}</button></div>
+      ${p && p.running ? `<div class="progress"><div style="width:${p.total ? 100 * p.done / p.total : 5}%"></div></div>` : ''}${p && !p.running && p.error ? `<p class="error small">${esc(T('aiFailed'))}${esc(p.error)}</p>` : ''}` : ''}</div>
+    ${r ? `<p class="muted tiny">${esc(c.stored.model)} · ${esc(fmtDate(c.stored.created_at))}</p>
+      ${r.overview ? `<div class="card"><h3>${esc(T('overview'))}</h3><div>${esc(r.overview)}</div></div>` : ''}
+      ${r.timeline.length ? `<div class="card"><h3>${esc(T('timeline'))}</h3><ol class="ctl">${r.timeline.map((s) => `<li><div class="row"><b>${esc(s.date)}</b><a href="#/m/${esc(s.meeting_id)}">${esc(s.title)}</a></div><ul class="items">${s.progress.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></li>`).join('')}</ol></div>` : ''}
+      ${r.decisions.length ? `<div class="card"><h3>${esc(T('sec_decisions'))}</h3><ul class="items">${r.decisions.map((x) => `<li>${esc(x.text)}${refs(x.refs)}</li>`).join('')}</ul></div>` : ''}
+      ${r.actions.length ? `<div class="card"><h3>${esc(T('actionTrack'))}</h3><table class="list"><thead><tr><th>${esc(T('sec_actions'))}</th><th>${esc(T('owner'))}</th><th>${esc(T('due'))}</th><th>${esc(T('colStatus'))}</th><th></th></tr></thead><tbody>
+        ${r.actions.map((x) => `<tr><td>${esc(x.task)}</td><td>${esc(x.owner || '—')}</td><td>${esc(x.due || '—')}</td><td><span class="chip ${x.status === 'done' ? 'tag' : x.status === 'maybe_done' ? 'warn' : ''}">${esc(T('st_' + (x.status || 'open')))}</span></td><td class="small">${refs(x.refs)}${refs(x.done_refs)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+      ${r.open_questions.length ? `<div class="card"><h3>${esc(T('sec_open_questions'))}</h3><ul class="items">${r.open_questions.map((x) => `<li>${esc(x.text)}${refs(x.refs)}</li>`).join('')}</ul></div>` : ''}` : ''}</div>`;
+  $('#ctag').onchange = (e) => { location.hash = e.target.value ? '#/cross/' + encodeURIComponent('tag:' + e.target.value) : '#/cross'; };
+  if ($('#crun')) $('#crun').onclick = async () => { const body = sel.startsWith('tag:') ? { tag: sel.slice(4) } : { ids: sel.slice(4) };
+    const go = async (confirm) => { try { await post('/api/cross/run', { ...body, confirm }); renderCross(main, menu, arg); pollCross(main, menu, arg); }
+      catch (err) { if (err.status === 409 && err.data && err.data.need === 'confirm') { if (await confirmBox(T('qaConfirm', { v: fmtMoney(err.data.estimate.cost[1], err.data.estimate.currency) }), false)) return go(true); } else toast(err.message, 5000); } };
+    go(false); };
+  if (p && p.running) pollCross(main, menu, arg);
+}
+function pollCross(main, menu, arg) { clearTimeout(S.crossPoll); S.crossPoll = setTimeout(() => { if (route().page === 'cross') renderCross(main, menu, arg); }, 1500); }
+
+// ---- glossary page ----
+async function renderGlossary(main, menu) {
+  const g = await api('/api/glossary'); if (route().page !== 'glossary') return;
+  main.innerHTML = `<div class="page"><div class="head">${menu}<h2>${esc(T('glossary'))}</h2><span class="spacer"></span>
+      <a class="small" href="/api/glossary.csv">${esc(T('exportCsv2'))}</a><a class="small" id="gimp">${esc(T('importCsv'))}</a><input type="file" id="gfile" accept=".csv,text/csv" hidden></div>
+    <p class="muted small">${esc(T('glossaryIntro'))}</p>
+    <div class="card"><form id="gadd" class="row"><input type="text" id="gt" placeholder="${esc(T('term'))}" style="flex:1"><input type="text" id="ga" placeholder="${esc(T('aliases'))}" style="flex:1.4">
+      <input type="text" id="gn" placeholder="${esc(T('note'))}" style="flex:1.4"><button class="primary">${esc(T('addTerm'))}</button></form></div>
+    ${g.terms.length ? `<div class="card" style="padding:6px 10px"><table class="list"><thead><tr><th>${esc(T('term'))}</th><th>${esc(T('aliases'))}</th><th>${esc(T('note'))}</th><th>${esc(T('source'))}</th><th></th></tr></thead><tbody>
+      ${g.terms.map((t) => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.term)}</b></td><td class="small">${esc(t.aliases.join(' | '))}</td><td class="small muted">${esc(t.note)}</td>
+        <td class="tiny muted">${esc(STR['src_' + t.source] ? T('src_' + t.source) : t.source)}</td><td class="r"><button class="ghost small gedit">${esc(T('edit'))}</button><button class="ghost small gdel">×</button></td></tr>`).join('')}</tbody></table></div>`
+      : `<p class="muted">${esc(T('noTerms'))}</p>`}</div>`;
+  const split = (s) => s.split(/[|;；]/).map((x) => x.trim()).filter(Boolean);
+  $('#gadd').onsubmit = async (e) => { e.preventDefault(); const term = $('#gt').value.trim(); if (!term) return;
+    try { await post('/api/glossary', { term, aliases: split($('#ga').value), note: $('#gn').value }); renderGlossary(main, menu); } catch (err) { toast(err.message); } };
+  $$('.gdel').forEach((b) => b.onclick = async () => { const id = b.closest('tr').dataset.id; if (!(await confirmBox(T('del') + '?'))) return;
+    await api('/api/glossary/' + encodeURIComponent(id), { method: 'DELETE' }); renderGlossary(main, menu); });
+  $$('.gedit').forEach((b) => b.onclick = () => { const t = g.terms.find((x) => x.id === b.closest('tr').dataset.id);
+    modal(`<h3>${esc(T('edit'))}</h3><label class="f">${esc(T('term'))}</label><input type="text" id="et" value="${esc(t.term)}">
+      <label class="f">${esc(T('aliases'))}</label><input type="text" id="ea" value="${esc(t.aliases.join(' | '))}"><label class="f">${esc(T('note'))}</label><input type="text" id="en" value="${esc(t.note)}">
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><button id="mc">${esc(T('cancel'))}</button><button class="primary" id="mo">${esc(T('save'))}</button></div>`, (bg, close) => {
+      $('#mc', bg).onclick = close;
+      $('#mo', bg).onclick = async () => { try { await api('/api/glossary/' + encodeURIComponent(t.id), { method: 'PUT', body: JSON.stringify({ term: $('#et', bg).value, aliases: split($('#ea', bg).value), note: $('#en', bg).value }) }); close(); renderGlossary(main, menu); } catch (err) { toast(err.message); } }; }); });
+  $('#gimp').onclick = () => $('#gfile').click();
+  $('#gfile').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; const text = await f.text();
+    try { const r = await api('/api/glossary.csv', { method: 'POST', body: text, headers: { 'content-type': 'text/csv' } }); toast(T('imported', { n: r.added })); renderGlossary(main, menu); } catch (err) { toast(err.message); } };
+}

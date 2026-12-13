@@ -12,6 +12,7 @@ pub mod chunk;
 pub mod db;
 pub mod dict;
 pub mod export;
+pub mod insight;
 pub mod langpack;
 pub mod llm;
 pub mod model;

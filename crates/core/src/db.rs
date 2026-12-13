@@ -158,7 +158,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
 
 /// Current database schema version. Bump it and append a step to `MIGRATIONS`
 /// whenever a release changes the schema; never edit a shipped step.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Migration steps; `MIGRATIONS[i]` takes the schema from version `i` to `i + 1`.
 /// Step 0 is the MVP schema, which `SCHEMA` already creates.
@@ -209,6 +209,26 @@ INSERT INTO llm_usage(ts,meeting_id,feature,tokens_in,tokens_out,cost,currency)
     SELECT COALESCE((SELECT started_at FROM meetings m WHERE m.id=c.meeting_id),0), c.meeting_id, 'legacy',
            SUM(c.tokens_in), SUM(c.tokens_out), SUM(c.cost_usd), 'USD'
     FROM chunk_jobs c GROUP BY c.meeting_id HAVING SUM(c.tokens_in)+SUM(c.tokens_out)>0
+"#,
+    // v3: Q&A and cross-meeting summaries (product PRD 5.10).
+    r#"
+CREATE TABLE IF NOT EXISTS ai_qa (
+    id INTEGER PRIMARY KEY,
+    meeting_id TEXT NOT NULL,
+    question TEXT NOT NULL,
+    json TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_qa_meeting ON ai_qa(meeting_id);
+CREATE TABLE IF NOT EXISTS ai_cross (
+    key TEXT PRIMARY KEY,
+    members TEXT NOT NULL,
+    member_hash TEXT NOT NULL,
+    json TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+)
 "#,
 ];
 
@@ -371,6 +391,7 @@ impl Db {
     pub fn delete_meeting(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM fts WHERE meeting_id=?1", [id])?;
         self.conn.execute("DELETE FROM ai_outputs WHERE meeting_id=?1", [id])?;
+        self.conn.execute("DELETE FROM ai_qa WHERE meeting_id=?1", [id])?;
         // The usage ledger keeps its rows so totals never shrink.
         self.conn.execute("UPDATE llm_usage SET meeting_deleted=1 WHERE meeting_id=?1", [id])?;
         self.conn.execute("DELETE FROM meetings WHERE id=?1", [id])?;
