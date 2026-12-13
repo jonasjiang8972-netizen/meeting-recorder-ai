@@ -7,6 +7,8 @@
 //!   Omnilingual CTC) and transcribed. One meeting may mix engines.
 //! * Recognizers load lazily and can be unloaded to respect the 8 GB budget.
 
+pub mod diarize;
+
 use anyhow::{anyhow, Context, Result};
 use mra_core::langpack::{normalize_lang, Catalog, EngineKind, Pack, Route, Router};
 use sherpa_onnx::{

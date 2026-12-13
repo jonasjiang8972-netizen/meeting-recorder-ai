@@ -5,16 +5,21 @@
 //! language-pack routing, export. Audio capture, ASR inference, keychain and
 //! UI live in the Tauri app (`src-tauri`).
 
+pub mod ai;
 pub mod analyzer;
 pub mod audio_util;
 pub mod chunk;
 pub mod db;
 pub mod dict;
 pub mod export;
+pub mod insight;
 pub mod langpack;
 pub mod llm;
 pub mod model;
 pub mod pipeline;
 pub mod redact;
 pub mod refine;
+pub mod storage;
+pub mod store;
 pub mod summarize;
+pub mod translate;

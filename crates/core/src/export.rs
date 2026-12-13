@@ -4,6 +4,7 @@
 use crate::chunk::render_line;
 use crate::model::{fmt_line_no, Meeting, Minutes, Segment, UiLang};
 use anyhow::Result;
+use std::collections::BTreeMap;
 use docx_rs::{Docx, Paragraph, Run};
 use minijinja::{context, Environment};
 
@@ -151,6 +152,101 @@ pub fn transcript_text(segments: &[Segment], ui: UiLang) -> String {
 /// Docx with the same structure as the Markdown (headings, bullets, transcript appendix).
 pub fn minutes_docx(meeting: &Meeting, m: &Minutes, segments: &[Segment], ui: UiLang) -> Result<Vec<u8>> {
     let md = minutes_markdown(meeting, m, ui)?;
+    let lines: Vec<String> = segments.iter().map(|s| render_line(s, ui)).collect();
+    docx_from(&md, &lines, ui)
+}
+
+/// How a translation is exported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TranslationMode {
+    /// Translated minutes and transcript only.
+    Only,
+    /// Original minutes, then translated minutes; each transcript line
+    /// followed by its translation.
+    Bilingual,
+}
+
+/// Segments with `text_final` replaced by the translation where there is one.
+pub fn translated_segments(segments: &[Segment], tl: &BTreeMap<i64, String>) -> Vec<Segment> {
+    segments
+        .iter()
+        .map(|s| {
+            let mut s = s.clone();
+            if let Some(t) = tl.get(&s.line_no) {
+                s.text_final = t.clone();
+            }
+            s
+        })
+        .collect()
+}
+
+/// Transcript lines for a translated export (render_line format; in
+/// bilingual mode a translation line indented under each original).
+pub fn translated_lines(segments: &[Segment], tl: &BTreeMap<i64, String>, mode: TranslationMode, ui: UiLang) -> Vec<String> {
+    let mut out = Vec::new();
+    for s in segments {
+        match (mode, tl.get(&s.line_no)) {
+            (TranslationMode::Only, _) => out.extend(translated_segments(std::slice::from_ref(s), tl).iter().map(|x| render_line(x, ui))),
+            (TranslationMode::Bilingual, t) => {
+                out.push(render_line(s, ui));
+                if let Some(t) = t {
+                    out.push(format!("      ↳ {t}"));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Markdown of minutes + transcript with a translation. `tl_minutes` are the
+/// translated minutes (None: not translated); `tl_ui` labels the translated part.
+#[allow(clippy::too_many_arguments)]
+pub fn translated_markdown(
+    meeting: &Meeting,
+    m: &Minutes,
+    tl_minutes: Option<&Minutes>,
+    segments: &[Segment],
+    tl: &BTreeMap<i64, String>,
+    mode: TranslationMode,
+    ui: UiLang,
+    tl_ui: UiLang,
+) -> Result<String> {
+    let mut s = String::new();
+    if mode == TranslationMode::Bilingual || tl_minutes.is_none() {
+        s.push_str(&minutes_markdown(meeting, m, ui)?);
+        s.push_str("\n---\n\n");
+    }
+    if let Some(t) = tl_minutes {
+        s.push_str(&minutes_markdown(meeting, t, tl_ui)?);
+        s.push_str("\n---\n\n");
+    }
+    s.push_str(&translated_lines(segments, tl, mode, tl_ui).join("\n"));
+    s.push('\n');
+    Ok(s)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn translated_docx(
+    meeting: &Meeting,
+    m: &Minutes,
+    tl_minutes: Option<&Minutes>,
+    segments: &[Segment],
+    tl: &BTreeMap<i64, String>,
+    mode: TranslationMode,
+    ui: UiLang,
+    tl_ui: UiLang,
+) -> Result<Vec<u8>> {
+    let mut md = String::new();
+    if mode == TranslationMode::Bilingual || tl_minutes.is_none() {
+        md.push_str(&minutes_markdown(meeting, m, ui)?);
+    }
+    if let Some(t) = tl_minutes {
+        md.push_str(&minutes_markdown(meeting, t, tl_ui)?);
+    }
+    docx_from(&md, &translated_lines(segments, tl, mode, tl_ui), tl_ui)
+}
+
+fn docx_from(md: &str, transcript: &[String], ui: UiLang) -> Result<Vec<u8>> {
     let mut doc = Docx::new();
     for line in md.lines() {
         let p = if let Some(h) = line.strip_prefix("# ") {
@@ -165,8 +261,8 @@ pub fn minutes_docx(meeting: &Meeting, m: &Minutes, segments: &[Segment], ui: Ui
         doc = doc.add_paragraph(p);
     }
     doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text(labels(ui).transcript).size(28).bold()));
-    for s in segments {
-        doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text(render_line(s, ui)).size(18)));
+    for l in transcript {
+        doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text(l).size(18)));
     }
     let mut buf = std::io::Cursor::new(Vec::new());
     doc.build().pack(&mut buf)?;
@@ -177,6 +273,23 @@ pub fn minutes_docx(meeting: &Meeting, m: &Minutes, segments: &[Segment], ui: Ui
 mod tests {
     use super::*;
     use crate::model::*;
+
+    #[test]
+    fn translated_exports() {
+        let segs = vec![Segment {
+            id: 1, meeting_id: "m".into(), line_no: 1, track_kind: TrackKind::Mic, speaker_id: Some("A".into()),
+            start_ms: 0, end_ms: 900, lang: "zh".into(), text_raw: "你好".into(), text_final: "你好".into(), asr_engine: "t".into(),
+        }];
+        let tl: BTreeMap<i64, String> = [(1, "Hello".to_string())].into();
+        let only = translated_lines(&segs, &tl, TranslationMode::Only, UiLang::En);
+        assert!(only[0].ends_with("Hello") && only.len() == 1);
+        let bi = translated_lines(&segs, &tl, TranslationMode::Bilingual, UiLang::En);
+        assert_eq!(bi.len(), 2);
+        assert!(bi[0].ends_with("你好") && bi[1].ends_with("↳ Hello"));
+        let md = translated_markdown(&meeting(), &minutes(), Some(&minutes()), &segs, &tl, TranslationMode::Bilingual, UiLang::Zh, UiLang::En).unwrap();
+        assert!(md.contains("## 摘要") && md.contains("## Summary") && md.contains("↳ Hello"));
+        assert!(!translated_docx(&meeting(), &minutes(), None, &segs, &tl, TranslationMode::Only, UiLang::Zh, UiLang::En).unwrap().is_empty());
+    }
 
     fn meeting() -> Meeting {
         Meeting {

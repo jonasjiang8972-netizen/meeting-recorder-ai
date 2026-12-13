@@ -158,11 +158,79 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
 
 /// Current database schema version. Bump it and append a step to `MIGRATIONS`
 /// whenever a release changes the schema; never edit a shipped step.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Migration steps; `MIGRATIONS[i]` takes the schema from version `i` to `i + 1`.
 /// Step 0 is the MVP schema, which `SCHEMA` already creates.
-const MIGRATIONS: &[&str] = &[""];
+const MIGRATIONS: &[&str] = &[
+    "",
+    // v2: AI processing module and usage ledger (product PRD 5.9).
+    r#"
+CREATE TABLE IF NOT EXISTS ai_templates (
+    id TEXT PRIMARY KEY,
+    json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ai_outputs (
+    meeting_id TEXT NOT NULL,
+    section TEXT NOT NULL,
+    template_id TEXT NOT NULL,
+    json TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    src_hash TEXT NOT NULL,
+    edited INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (meeting_id, section)
+);
+CREATE TABLE IF NOT EXISTS llm_usage (
+    id INTEGER PRIMARY KEY,
+    ts INTEGER NOT NULL,
+    meeting_id TEXT,
+    meeting_deleted INTEGER NOT NULL DEFAULT 0,
+    feature TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost REAL NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT 'USD',
+    est_in INTEGER NOT NULL DEFAULT 0,
+    ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS llm_usage_ts ON llm_usage(ts);
+CREATE INDEX IF NOT EXISTS llm_usage_meeting ON llm_usage(meeting_id);
+CREATE TABLE IF NOT EXISTS model_prices (
+    model TEXT PRIMARY KEY,
+    input REAL NOT NULL,
+    output REAL NOT NULL,
+    currency TEXT NOT NULL
+);
+INSERT INTO llm_usage(ts,meeting_id,feature,tokens_in,tokens_out,cost,currency)
+    SELECT COALESCE((SELECT started_at FROM meetings m WHERE m.id=c.meeting_id),0), c.meeting_id, 'legacy',
+           SUM(c.tokens_in), SUM(c.tokens_out), SUM(c.cost_usd), 'USD'
+    FROM chunk_jobs c GROUP BY c.meeting_id HAVING SUM(c.tokens_in)+SUM(c.tokens_out)>0
+"#,
+    // v3: Q&A and cross-meeting summaries (product PRD 5.10).
+    r#"
+CREATE TABLE IF NOT EXISTS ai_qa (
+    id INTEGER PRIMARY KEY,
+    meeting_id TEXT NOT NULL,
+    question TEXT NOT NULL,
+    json TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ai_qa_meeting ON ai_qa(meeting_id);
+CREATE TABLE IF NOT EXISTS ai_cross (
+    key TEXT PRIMARY KEY,
+    members TEXT NOT NULL,
+    member_hash TEXT NOT NULL,
+    json TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+)
+"#,
+];
 
 fn migrate(conn: &Connection) -> Result<()> {
     let mut v: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -322,6 +390,10 @@ impl Db {
     /// F-46: removes every row; the caller deletes the folder on disk.
     pub fn delete_meeting(&self, id: &str) -> Result<()> {
         self.conn.execute("DELETE FROM fts WHERE meeting_id=?1", [id])?;
+        self.conn.execute("DELETE FROM ai_outputs WHERE meeting_id=?1", [id])?;
+        self.conn.execute("DELETE FROM ai_qa WHERE meeting_id=?1", [id])?;
+        // The usage ledger keeps its rows so totals never shrink.
+        self.conn.execute("UPDATE llm_usage SET meeting_deleted=1 WHERE meeting_id=?1", [id])?;
         self.conn.execute("DELETE FROM meetings WHERE id=?1", [id])?;
         Ok(())
     }
@@ -782,7 +854,7 @@ impl Db {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]

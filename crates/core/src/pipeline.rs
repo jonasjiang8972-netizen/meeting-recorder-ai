@@ -81,7 +81,7 @@ pub fn apply_dictionary(db: &Mutex<Db>, meeting_id: &str, g: &Glossary) -> Resul
     Ok(n)
 }
 
-fn is_network_error(e: &anyhow::Error) -> bool {
+pub fn is_network_error(e: &anyhow::Error) -> bool {
     let s = e.to_string();
     s.starts_with("network") || s.contains("timeout") || s.contains("dns")
 }
