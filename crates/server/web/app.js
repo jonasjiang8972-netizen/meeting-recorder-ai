@@ -91,6 +91,48 @@ const STR = {
   secureCtx: ['浏览器只在 HTTPS 下允许录音。请用 https:// 访问，或先上传录音文件。', '録音は HTTPS でのみ使えます。https:// でアクセスするか、ファイルをアップロードしてください。', 'Browsers only allow recording over HTTPS. Use https:// or upload a file.'],
   usage: ['用量', '使用量', 'Usage'], lines: ['句', '行', 'lines'], back: ['会议库', 'ライブラリ', 'Library'], more: ['更多', 'その他', 'More'],
 };
+// ---- AI processing module and usage (PRD 5.9) ----
+Object.assign(STR, {
+  aiTab: ['AI 处理', 'AI 処理', 'AI'], usagePage: ['用量', '使用量', 'Usage'],
+  meetingType: ['会议类型', '会議の種類', 'Meeting type'], manageTpl: ['管理模板', 'テンプレート管理', 'Templates'],
+  sec_topics: ['议题纪要', '議題別議事録', 'Topics'], sec_decisions: ['决策记录', '決定事項', 'Decisions'], sec_actions: ['待办清单', 'ToDo', 'Action items'],
+  sec_open_questions: ['未决问题', '未解決の課題', 'Open questions'], sec_email: ['会后邮件', 'フォローアップメール', 'Follow-up email'],
+  aiGenerate: ['生成所选', '選択項目を生成', 'Generate selected'], aiRegen: ['重新生成', '再生成', 'Regenerate'], aiStale: ['已过期：转写改过', '期限切れ：文字起こしが変更されました', 'Out of date: transcript changed'],
+  aiEdited: ['已手改', '手動編集済み', 'Edited'], aiRunning: ['AI 处理中', 'AI 処理中', 'AI running'], aiFailed: ['AI 处理失败：', 'AI 処理に失敗：', 'AI run failed: '],
+  aiEmpty: ['还没有 AI 处理结果。选好会议类型和要生成的内容，点“生成所选”。', 'AI 処理の結果はまだありません。会議の種類と項目を選んで「選択項目を生成」を押してください。', 'No AI results yet. Pick a meeting type and sections, then Generate.'],
+  aiLocal: ['这场会议设为“仅本地”，不能使用 AI 处理（需要把文字发给大模型）。', 'この会議は「ローカルのみ」のため AI 処理は使えません。', 'This meeting is local-only, so AI processing is unavailable.'],
+  aiNoKey: ['还没有配置 AI Key，请先到“设置”填写。', 'AI キーが未設定です。「設定」で入力してください。', 'No AI key configured; add one in Settings.'],
+  topicRange: ['时间', '時間', 'Time'], conclusion: ['结论', '結論', 'Conclusion'], reason: ['理由', '理由', 'Reason'], followUp: ['跟进', 'フォロー', 'Follow-up'],
+  copyMd: ['复制为 Markdown', 'Markdown でコピー', 'Copy as Markdown'], exportCsv: ['导出 CSV', 'CSV を書き出す', 'Export CSV'], addRow: ['新增一条', '追加', 'Add'],
+  copied: ['已复制', 'コピーしました', 'Copied'], copy: ['复制', 'コピー', 'Copy'], subject: ['主题', '件名', 'Subject'], tone: ['语气', '口調', 'Tone'],
+  tone_formal: ['正式', 'フォーマル', 'Formal'], tone_brief: ['简洁', '簡潔', 'Brief'], emailLang: ['语言', '言語', 'Language'], sameLang: ['同会议语言', '会議と同じ', 'Same as meeting'],
+  emailNote: ['只生成草稿供你复制，不会代发邮件。', '下書きを作るだけで、送信はしません。', 'Draft only; nothing is sent.'],
+  estTitle: ['用量预估', '使用量の見積もり', 'Usage estimate'], estCalls: ['调用次数', '呼び出し回数', 'Calls'], estIn: ['输入 token', '入力トークン', 'Input tokens'],
+  estOut: ['输出 token', '出力トークン', 'Output tokens'], estCost: ['预估费用', '見積もり費用', 'Estimated cost'], estNoPrice: ['未设置单价，只显示 token', '単価未設定のためトークンのみ', 'No price set; tokens only'],
+  estCal: ['已按最近 {n} 次实际用量校准', '直近 {n} 回の実績で補正済み', 'Calibrated on the last {n} calls'], estUncal: ['尚未校准，按字数估算', '未補正（文字数から推定）', 'Not calibrated yet (from character counts)'],
+  estReads: ['这次会把逐字稿再发给大模型读一遍。', '今回は文字起こし全体をもう一度モデルに送ります。', 'This run sends the whole transcript to the model again.'],
+  estOver: ['预估费用超过 {v}，请确认后再开始。', '見積もりが {v} を超えています。確認してから開始してください。', 'Estimated cost exceeds {v}; please confirm.'],
+  estBill: ['费用按单价估算，以服务商账单为准。', '費用は単価からの推定です。正確な金額はプロバイダーの請求をご確認ください。', 'Costs are estimates from unit prices; your provider bill is authoritative.'],
+  startRun: ['开始生成', '生成を開始', 'Start'], overwriteEdited: ['待办清单有手动修改，重新生成会覆盖这些修改。继续？', 'ToDo は手動で編集されています。再生成すると上書きされます。続けますか？', 'Action items were edited by hand; regenerating replaces those edits. Continue?'],
+  meetingUsage: ['本场 AI 用量', 'この会議の AI 使用量', 'AI usage for this meeting'], calls: ['次', '回', 'calls'], tokensIn: ['输入', '入力', 'In'], tokensOut: ['输出', '出力', 'Out'], cost: ['费用', '費用', 'Cost'],
+  f_refine: ['转写精修', '文字起こし校正', 'Transcript refine'], 'f_ai:generate': ['AI 纪要（议题/决策/待办/未决）', 'AI 議事録', 'AI minutes'], 'f_ai:email': ['会后邮件', 'フォローアップメール', 'Follow-up email'],
+  f_translate: ['会后翻译', '会議後翻訳', 'Translation'], f_live: ['实时翻译', 'リアルタイム翻訳', 'Live translation'], f_legacy: ['升级前的历史用量', 'アップデート前の使用量', 'Before this update'],
+  today: ['今天', '今日', 'Today'], thisMonth: ['本月', '今月', 'This month'], allTime: ['全部', '全期間', 'All time'], last30: ['最近 30 天', '直近 30 日', 'Last 30 days'],
+  byFeature: ['按功能', '機能別', 'By feature'], byModel: ['按模型', 'モデル別', 'By model'], byMeeting: ['按会议（前 20）', '会議別（上位 20）', 'By meeting (top 20)'],
+  usageCsv: ['导出明细 CSV', '明細 CSV を書き出す', 'Export CSV'], noUsage: ['还没有 AI 调用记录。', 'AI の呼び出し記録はまだありません。', 'No AI calls yet.'],
+  aiSettings: ['AI 处理与费用', 'AI 処理と費用', 'AI processing & cost'], aiAuto: ['转写完成后自动生成议题纪要、决策、待办和未决问题', '文字起こし後に議事録などを自動生成する', 'Generate minutes automatically after transcription'],
+  prices: ['模型单价（每 100 万 token）', 'モデル単価（100 万トークンあたり）', 'Model prices (per 1M tokens)'], model: ['模型', 'モデル', 'Model'], inPrice: ['输入价', '入力単価', 'Input'], outPrice: ['输出价', '出力単価', 'Output'],
+  currency: ['币种', '通貨', 'Currency'], presetHint: ['未填写的模型使用预置官方价（美元）：', '未入力のモデルはプリセット価格（USD）を使います：', 'Models without a price use the preset (USD): '],
+  confirmOver: ['单次预估超过以下金额时再确认一次', '1 回の見積もりがこの金額を超えたら確認する', 'Ask to confirm when one run is estimated above'],
+  newTpl: ['新建模板', '新規テンプレート', 'New template'], tplName: ['名称', '名前', 'Name'], tplSections: ['包含的板块', '含める項目', 'Sections'], tplInstr: ['补充要求（选填）', '追加の指示（任意）', 'Extra instructions (optional)'],
+  builtin: ['内置', '組み込み', 'Built-in'], edit: ['编辑', '編集', 'Edit'], close: ['关闭', '閉じる', 'Close'],
+});
+const CUR_SIGN = { CNY: '¥', USD: '$', JPY: '¥' };
+const fmtMoney = (v, c) => { const d = c === 'JPY' ? 1 : v < 0.01 ? 4 : v < 1 ? 3 : 2; return `${CUR_SIGN[c] || ''}${(+v || 0).toFixed(d)}${c === 'CNY' || c === 'JPY' ? ' ' + c : ''}`; };
+const fmtTok = (n) => n >= 10000 ? (LI === 2 ? (n / 1000).toFixed(n >= 100000 ? 0 : 1) + 'k' : (n / 10000).toFixed(n >= 1000000 ? 0 : 1) + (LI === 1 ? '万' : ' 万')) : String(Math.round(n));
+const costText = (cost) => { const e = Object.entries(cost || {}).filter(([, v]) => v > 0); return e.length ? e.map(([c, v]) => fmtMoney(v, c)).join(' + ') : '—'; };
+const featName = (f) => STR['f_' + f] ? T('f_' + f) : f;
+STR.ai = STR.aiTab;
 const TARGETS = [['zh', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'English'], ['ja', '日本語'], ['ko', '한국어'], ['vi', 'Tiếng Việt'], ['th', 'ไทย'],
   ['id', 'Bahasa Indonesia'], ['ms', 'Bahasa Melayu'], ['hi', 'हिन्दी'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['pt', 'Português'], ['ru', 'Русский'], ['ar', 'العربية']];
 const langName = (c) => (TARGETS.find((t) => t[0] === c) || [c, c])[1];
@@ -118,14 +160,15 @@ async function api(path, opts = {}) {
   if (r.status === 401 && path !== '/api/login') { S.me.logged_in = false; renderShell(); throw new Error('login required'); }
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : await r.text();
-  if (!r.ok) throw new Error((data && data.error) || r.statusText);
+  if (!r.ok) { const e = new Error((data && data.error) || r.statusText); e.status = r.status; e.data = data; throw e; }
   return data;
 }
 const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b || {}) });
 
 function modal(html, onMount) {
   const bg = document.createElement('div'); bg.className = 'modal-bg'; bg.innerHTML = `<div class="modal">${html}</div>`;
-  document.body.appendChild(bg); const close = () => bg.remove();
+  document.body.appendChild(bg); const esc_ = (e) => { if (e.key === 'Escape') close(); };
+  const close = () => { bg.remove(); document.removeEventListener('keydown', esc_); }; document.addEventListener('keydown', esc_);
   bg.addEventListener('mousedown', (e) => { if (e.target === bg) close(); });
   onMount && onMount(bg, close); return close;
 }
@@ -145,6 +188,7 @@ function confirmBox(text, danger = true) {
 const svg = (d) => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 const ICON = {
   lib: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 13h8M8 16h5"/>'),
+  usage: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
   disk: svg('<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>'),
   gear: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
 };
@@ -175,6 +219,7 @@ function renderShell() {
       <button class="primary new" id="bnew">＋ ${esc(T('newMeeting'))}</button>
       <div class="nav">
         <a href="#/library" data-p="library"><span class="ico">${ICON.lib}</span>${esc(T('library'))}</a>
+        <a href="#/usage" data-p="usage"><span class="ico">${ICON.usage}</span>${esc(T('usagePage'))}</a>
         <a href="#/storage" data-p="storage"><span class="ico">${ICON.disk}</span>${esc(T('storage'))}</a>
         <a href="#/settings" data-p="settings"><span class="ico">${ICON.gear}</span>${esc(T('settings'))}</a>
       </div>
@@ -191,6 +236,7 @@ function render() {
   const r = route();
   $$('.nav a').forEach((a) => a.classList.toggle('active', a.dataset.p === r.page));
   $('#side')?.classList.remove('open');
+  $$('.modal-bg').forEach((x) => x.remove());
   renderRecent();
   const main = $('#main'); if (!main) return;
   const menu = `<button class="ghost menu-btn" onclick="document.getElementById('side').classList.add('open')">☰</button>`;
@@ -198,6 +244,7 @@ function render() {
   S.detail = null;
   if (r.page === 'new') return renderNew(main, menu);
   if (r.page === 'storage') return renderStorage(main, menu);
+  if (r.page === 'usage') return renderUsage(main, menu);
   if (r.page === 'settings') return renderSettings(main, menu);
   renderLibrary(main, menu);
 }
@@ -219,7 +266,7 @@ function statusChip(m, p) { const cls = busy(m, p) ? 'busy' : m.status; return `
 function schedulePoll() {
   clearTimeout(S.poll);
   const tlRunning = () => !!(S.detail && S.detail.translations && S.detail.translations.progress && S.detail.translations.progress.running);
-  if (!S.meetings.some((x) => busy(x.meeting, x.progress)) && !tlRunning()) return;
+  if (!S.meetings.some((x) => busy(x.meeting, x.progress)) && !tlRunning() && !aiRunning()) return;
   S.poll = setTimeout(async () => {
     try {
       await loadList(); const r = route();
@@ -227,7 +274,8 @@ function schedulePoll() {
       if (r.page === 'm' && S.detail && S.detail.meeting.id === r.id) {
         const was = busy(S.detail.meeting, S.detail.progress) || tlRunning(); const d = await api('/api/meetings/' + r.id);
         const tlNow = !!(d.translations.progress && d.translations.progress.running);
-        if (was || busy(d.meeting, d.progress) || tlNow) { if (was && !tlNow) S.tl = {}; S.detail = d; renderDetail(); }
+        const aiWas = aiRunning(); if (aiWas || busy(d.meeting, d.progress) || was) await loadAi(r.id).catch(() => {});
+        if (was || busy(d.meeting, d.progress) || tlNow || aiWas) { if (was && !tlNow) S.tl = {}; S.detail = d; renderDetail(); }
       }
     } catch (e) { /* retry */ }
     schedulePoll();
@@ -341,7 +389,8 @@ function renderNew(main, menu) {
     <div class="card"><label class="f" style="margin-top:0">${esc(T('title'))}</label><input type="text" id="ntitle" placeholder="${esc(fmtDate(Date.now()))}">
       <div class="row" style="margin-top:12px">
         <label class="small">${esc(T('speakers'))} <select id="nspk" style="width:auto">${['0', '1', '2', '3', '4', '5', '6', '8', '10'].map((v) => `<option value="${v}">${v === '0' ? esc(T('auto')) : v === '1' ? esc(T('oneSpk')) : v}</option>`).join('')}</select></label>
-        <label class="small switch"><input type="checkbox" id="ncloud" checked> ${esc(T('allowCloud'))}</label></div></div>
+        <label class="small switch"><input type="checkbox" id="ncloud" checked> ${esc(T('allowCloud'))}</label></div>
+      <div class="row" style="margin-top:8px"><label class="small">${esc(T('meetingType'))} <select id="ntpl" style="width:auto"></select></label></div></div>
     <div class="card"><h3>${esc(T('record'))}</h3>${secure ? '' : `<p class="notice">${esc(T('secureCtx'))}</p>`}
       <label class="small switch" style="display:flex"><input type="checkbox" id="nlive" ${secure ? '' : 'disabled'}> ${esc(T('liveOpt'))}</label>
       <div class="row small" id="nlivebox" hidden style="margin:6px 0 4px 24px">${esc(T('liveTl'))}
@@ -354,6 +403,9 @@ function renderNew(main, menu) {
       ${esc(T('dropHere'))}<div class="tiny" style="margin-top:6px">≤ ${S.me.max_upload_mb} MB · ≤ ${S.me.max_minutes} min</div></label></div>
     <div id="up" class="card" hidden><div class="small" id="uptext"></div><div class="progress"><div id="upbar" style="width:0"></div></div></div></div>`;
   $('#brec').onclick = () => (S.rec ? stopRecording() : startRecording());
+  api('/api/ai/templates').then((r) => { const el = $('#ntpl'); if (!el) return; const last = localStorage.mraTpl || 'general';
+    el.innerHTML = r.templates.map((t) => `<option value="${esc(t.id)}" ${t.id === last ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
+    el.onchange = () => { localStorage.mraTpl = el.value; }; }).catch(() => {});
   const syncLive = () => { $('#nlivebox').hidden = !$('#nlive').checked; const local = !$('#ncloud').checked;
     $('#nlivelang').disabled = local; if (local) $('#nlivelang').value = ''; $('#nlivenote').textContent = local ? T('liveLocal') : ''; };
   $('#nlive').onchange = syncLive; $('#ncloud').onchange = syncLive; syncLive();
@@ -379,7 +431,7 @@ async function startRecording() {
     r.ondataavailable = (e) => e.data.size && chunks.push(e.data); r.start(1000); return { r, chunks, stream }; };
   const ctx = new AudioContext(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(mic).connect(an);
   const buf = new Float32Array(an.fftSize);
-  S.rec = { mic: mk(mic), tab: tab ? mk(tab) : null, t0: Date.now(), ctx, mime, title: $('#ntitle').value, spk: $('#nspk').value, cloud: $('#ncloud').checked };
+  S.rec = { mic: mk(mic), tab: tab ? mk(tab) : null, t0: Date.now(), ctx, mime, title: $('#ntitle').value, spk: $('#nspk').value, cloud: $('#ncloud').checked, tpl: $('#ntpl') ? $('#ntpl').value : '' };
   // Live captions: decided now, before recording starts (PRD 5.8 T6); the options lock below.
   if ($('#nlive').checked) { const lang = $('#ncloud').checked ? $('#nlivelang').value : ''; if (lang) localStorage.mraTl = lang; S.rec.live = startLive(ctx, mic, lang); }
   ['#nlive', '#nlivelang', '#ncloud', '#ntab', '#nspk'].forEach((q) => { const el = $(q); if (el) el.disabled = true; });
@@ -447,6 +499,7 @@ function uploadMeeting({ file, mic, system, ext, meta }) {
   if (mic) fd.append('mic', mic, 'mic.' + ext);
   if (system) fd.append('system', system, 'system.' + ext);
   if (meta && meta.liveResult) fd.append('live_captions', JSON.stringify(meta.liveResult));
+  const tpl = meta ? meta.tpl : $('#ntpl') && $('#ntpl').value; if (tpl) fd.append('template', tpl);
   $('#up').hidden = false;
   return new Promise((resolve) => {
     const x = new XMLHttpRequest(); x.open('POST', '/api/meetings');
@@ -461,13 +514,13 @@ function uploadMeeting({ file, mic, system, ext, meta }) {
 
 // ---------------- meeting detail ----------------
 async function openMeeting(id, main, menu) {
-  if (!S.detail || S.detail.meeting.id !== id) { S.tab = 'minutes'; S.tlView = ''; S.tl = {}; }
+  if (!S.detail || S.detail.meeting.id !== id) { S.tab = 'ai'; S.tlView = ''; S.tl = {}; S.ai = null; S.aiTpl = ''; }
   S.menu = menu;
   try { S.detail = await api('/api/meetings/' + id); } catch (e) { location.hash = '#/library'; return; }
   renderDetail(); schedulePoll();
 }
 
-async function refresh() { S.detail = await api('/api/meetings/' + S.detail.meeting.id); await loadList(); renderRecent(); renderDetail(); }
+async function refresh() { S.detail = await api('/api/meetings/' + S.detail.meeting.id); if (S.ai && S.ai.id === S.detail.meeting.id) await loadAi(S.ai.id); await loadList(); renderRecent(); renderDetail(); }
 
 function renderDetail() {
   const main = $('#main'); const d = S.detail; if (!main || !d) return;
@@ -478,7 +531,9 @@ function renderDetail() {
   main.innerHTML = `<div class="page"><div class="row small">${S.menu || ''}<a href="#/library">‹ ${esc(T('back'))}</a></div>
     <div class="head" style="margin-top:8px"><h2 id="mtitle" style="cursor:text" title="✎">${esc(m.title)}</h2>${statusChip(m, p)}</div>
     <div class="muted small num">${esc(fmtDate(m.started_at))} · ${esc(fmtDur(m.duration_ms))} · ${d.segments.length} ${esc(T('lines'))}${d.language ? ' · ' + esc(d.language) : ''}
-      ${d.usage.tokens_in ? ` · ${esc(T('usage'))} ${d.usage.tokens_in + d.usage.tokens_out} tokens${d.usage.cost_usd ? ' ≈ $' + d.usage.cost_usd.toFixed(3) : ''}` : ''}
+      ${(() => { const u = d.ai_usage || []; const t = u.reduce((a, g) => a + g.tokens_in + g.tokens_out, 0); if (!t) return '';
+        const c = {}; u.forEach((g) => Object.entries(g.cost).forEach(([k, v]) => { c[k] = (c[k] || 0) + v; }));
+        return ` · ${esc(T('usage'))} ${fmtTok(t)} tokens${Object.values(c).some((v) => v > 0) ? ' ≈ ' + esc(costText(c)) : ''}`; })()}
       · ${fmtSize(d.storage.audio_total + d.storage.transcript + d.storage.minutes + d.storage.corrections)}${timingText(d.timings)}</div>
     <div class="row" style="margin-top:10px;gap:6px" id="tags">${(d.tags || []).map((t) => `<span class="chip tag">${esc(t)}<button data-t="${esc(t)}">×</button></span>`).join('')}
       <button class="ghost small" id="addtag">${esc(T('addTagShort'))}</button></div>
@@ -494,7 +549,7 @@ function renderDetail() {
     ${tracks.length ? `<div class="player">${tracks.length > 1 ? `<select id="trk" style="width:auto">${tracks.map((t) => `<option value="${t.kind}" ${t.kind === keepSrc ? 'selected' : ''}>${esc(T(t.kind))}</option>`).join('')}</select>` : ''}
       <audio id="aud" controls preload="metadata"></audio></div>` : ''}
     ${tlBar(d)}
-    <div class="tabs">${['minutes', 'transcript', 'analysis', ...(d.live_captions ? ['liveCaps'] : []), 'files'].map((t) => `<button data-t="${t}" class="${S.tab === t ? 'active' : ''}">${esc(T(t))}</button>`).join('')}</div>
+    <div class="tabs">${['ai', 'minutes', 'transcript', 'analysis', ...(d.live_captions ? ['liveCaps'] : []), 'files'].map((t) => `<button data-t="${t}" class="${S.tab === t ? 'active' : ''}">${esc(T(t))}</button>`).join('')}</div>
     <div id="tabbody"></div></div>`;
   if (tracks.length) {
     const a = $('#aud'); const kind = keepSrc && tracks.some((t) => t.kind === keepSrc) ? keepSrc : tracks[0].kind;
@@ -579,7 +634,7 @@ function timingText(t) {
 function renderTab() {
   const body = $('#tabbody'), d = S.detail; if (!body) return;
   if (S.tab === 'liveCaps' && !d.live_captions) S.tab = 'minutes';
-  const go = () => ({ minutes: renderMinutes, transcript: renderTranscript, analysis: renderAnalysis, files: renderFiles, liveCaps: renderLive })[S.tab](body, d);
+  const go = () => ({ minutes: renderMinutes, transcript: renderTranscript, analysis: renderAnalysis, files: renderFiles, liveCaps: renderLive, ai: renderAi })[S.tab](body, d);
   if (tlState().lang && !curTl()) ensureTl(d.meeting.id).then(go).catch((e) => { toast(e.message); S.tlView = ''; go(); }); else go();
 }
 
@@ -749,6 +804,7 @@ async function renderSettings(main, menu) {
         <div style="flex:1"><label class="f">${esc(T('language'))}</label><input type="text" id="al" value="${esc(s.cloud_asr.language)}" placeholder="zh / ja / en"></div></div>
       <label class="f">${esc(T('apiKey'))}</label><input type="password" id="ak" value="${esc(s.cloud_asr.api_key)}" autocomplete="off"></div>
     <div class="row"><span class="spacer"></span><button class="primary" id="ssave">${esc(T('save'))}</button></div>
+    <div class="card" id="aiset" style="margin-top:18px"></div>
     <div class="card" style="margin-top:18px"><h3>${esc(T('serverInfo'))}</h3><div class="small muted">profile ${esc(S.me.profile)} · ASR ${esc(S.me.asr)} · diarization ${S.me.diarization ? 'on' : 'off'} · packs ${esc((S.me.packs || []).join(', ') || '—')} · v${esc(S.me.version)}</div>
       ${S.me.system ? `<div class="small muted" style="margin-top:6px">CPU ${esc(S.me.system.cpu_model || '?')} (${esc(S.me.system.arch)}) · SIMD ${esc(S.me.system.simd.join(' ') || '—')} ·
         ${S.me.system.cpus} vCPU${S.me.system.cpu_quota ? ` · quota ${S.me.system.cpu_quota.toFixed(2)}` : ''} · threads ${S.me.threads} · ${S.me.keep_models ? 'models kept loaded' : 'models unloaded after each job'} · ${S.me.system.release_build ? 'release' : 'DEBUG build'}</div>
@@ -760,6 +816,206 @@ async function renderSettings(main, menu) {
   $('#stest').onclick = async () => { $('#sres').textContent = '…'; try { await save(); const r = await post('/api/settings/test-llm');
     $('#sres').innerHTML = `<span class="${r.ok ? '' : 'error'}">${esc(r.message)}</span>`; } catch (e) { $('#sres').innerHTML = `<span class="error">${esc(e.message)}</span>`; } };
   $('#ssave').onclick = async () => { try { await save(); toast(T('saved')); } catch (e) { toast(e.message); } };
+  aiSettingsCard($('#aiset')).catch((e) => { $('#aiset').innerHTML = `<p class="error small">${esc(e.message)}</p>`; });
+}
+
+// ---------------- AI processing tab (PRD 5.9) ----------------
+async function loadAi(id) { S.ai = await api(`/api/meetings/${id}/ai`); S.ai.id = id; return S.ai; }
+const aiRunning = () => !!(S.ai && S.detail && S.ai.id === S.detail.meeting.id && S.ai.progress && S.ai.progress.running);
+
+async function renderAi(body, d) {
+  const id = d.meeting.id;
+  if (!S.ai || S.ai.id !== id) { body.innerHTML = `<p class="muted">…</p>`; await loadAi(id); }
+  if (S.tab !== 'ai') return;
+  const a = S.ai, sec = a.sections, p = a.progress;
+  const tpl = a.templates.find((t) => t.id === (S.aiTpl || a.template_id)) || a.templates[0];
+  S.aiTpl = tpl.id;
+  const blocked = a.local_only || !a.has_key || busy(d.meeting, d.progress) || aiRunning();
+  const meta = (s) => sec[s] ? `<span class="muted tiny">${esc(sec[s].model)} · ${esc(fmtDate(sec[s].created_at))}</span>
+    ${sec[s].stale ? `<span class="chip warn">${esc(T('aiStale'))}</span>` : ''}${sec[s].edited ? `<span class="chip">${esc(T('aiEdited'))}</span>` : ''}` : '';
+  const head = (s, extra = '') => `<div class="row ai-h"><h3>${esc(T('sec_' + s))}</h3>${meta(s)}<span class="spacer"></span>${extra}
+    <button class="ghost small" data-regen="${s}" ${blocked ? 'disabled' : ''}>${esc(sec[s] ? T('aiRegen') : T('aiGenerate'))}</button></div>`;
+  const topics = sec.topics && sec.topics.data, decisions = sec.decisions && sec.decisions.data, actions = sec.actions && sec.actions.data,
+    oq = sec.open_questions && sec.open_questions.data, email = sec.email && sec.email.data;
+  const segAt = (line) => d.segments.find((s) => s.line_no === line);
+  const range = (t) => { const a1 = segAt(t.start_line), b1 = segAt(t.end_line); return a1 ? `<a class="ts num" data-seek="${a1.start_ms}">${fmtTs(a1.start_ms)}${b1 ? '–' + fmtTs(b1.end_ms) : ''}</a>` : ''; };
+  const has = (s) => tpl.sections.includes(s);
+  const any = Object.keys(sec).length > 0;
+  body.innerHTML = `
+    ${a.local_only ? `<p class="notice">${esc(T('aiLocal'))}</p>` : !a.has_key ? `<p class="notice">${esc(T('aiNoKey'))}</p>` : ''}
+    <div class="card aibar"><div class="row">
+      <label class="small muted">${esc(T('meetingType'))} <select id="aitpl" style="width:auto">${a.templates.map((t) => `<option value="${esc(t.id)}" ${t.id === tpl.id ? 'selected' : ''}>${esc(t.name)}${t.builtin ? '' : ' ✎'}</option>`).join('')}</select></label>
+      <a class="small" id="aimgr">${esc(T('manageTpl'))}</a><span class="spacer"></span>
+      <span class="muted tiny">${esc(a.model || '')}${a.price ? ` · ${fmtMoney(a.price.input, a.price.currency)} / ${fmtMoney(a.price.output, a.price.currency)} per 1M` : ''}</span></div>
+      <div class="row" style="margin-top:8px">${['topics', 'decisions', 'actions', 'open_questions', 'email'].map((s) => `<label class="small switch"><input type="checkbox" class="aisec" value="${s}" ${has(s) ? 'checked' : ''}> ${esc(T('sec_' + s))}</label>`).join('')}
+        <span class="spacer"></span><button class="primary" id="aigo" ${blocked ? 'disabled' : ''}>${esc(T('aiGenerate'))}…</button></div>
+      ${p && p.running ? `<div class="small" style="margin-top:8px">${esc(T('aiRunning'))} · ${p.sections.map((s) => esc(T('sec_' + s))).join('、')} ${p.total ? Math.round(100 * p.done / p.total) : 0}%</div><div class="progress"><div style="width:${p.total ? 100 * p.done / p.total : 5}%"></div></div>` : ''}
+      ${p && !p.running && p.error ? `<p class="error small">${esc(T('aiFailed'))}${esc(p.error)}</p>` : ''}</div>
+    ${!any && !(p && p.running) ? `<p class="muted">${esc(T('aiEmpty'))}</p>` : ''}
+    ${topics ? `<div class="card">${head('topics')}
+      ${topics.summary ? `<div class="ai-sum">${esc(topics.summary)}</div>` : ''}
+      ${(topics.topics || []).map((t, i) => `<div class="topic"><div class="row"><b>${i + 1}. ${esc(t.title)}</b>${range(t)}</div>
+        <ul class="items">${t.conclusions.map((c) => `<li><span class="chip tag">${esc(T('conclusion'))}</span> ${esc(c.text)}${evLinks(c.evidence)}</li>`).join('')}
+        ${t.points.map((c) => `<li>${esc(c.text)}${evLinks(c.evidence)}</li>`).join('')}</ul></div>`).join('')}
+      ${(topics.risks || []).length ? `<h4>${esc(T('risks'))}</h4><ul class="items">${topics.risks.map((x) => `<li>${esc(x.text)}${evLinks(x.evidence)}</li>`).join('')}</ul>` : ''}</div>` : ''}
+    ${decisions ? `<div class="card">${head('decisions')}<ul class="items">${decisions.map((x) => `<li>${esc(x.text)}${x.reason ? ` <span class="muted small">· ${esc(T('reason'))}：${esc(x.reason)}</span>` : ''}${evLinks(x.evidence)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>` : ''}
+    ${actions ? `<div class="card">${head('actions', `<a class="small" id="acopy">${esc(T('copyMd'))}</a><a class="small" href="/api/meetings/${esc(id)}/ai/actions.csv">${esc(T('exportCsv'))}</a>`)}
+      <table class="list acts"><tbody>${actions.map((x, i) => `<tr data-i="${i}"><td style="width:28px"><input type="checkbox" class="adone" ${x.done ? 'checked' : ''}></td>
+        <td><input type="text" class="atask" value="${esc(x.task)}"></td><td style="width:22%"><input type="text" class="aowner" value="${esc(x.owner)}" placeholder="${esc(T('owner'))}"></td>
+        <td style="width:18%"><input type="text" class="adue" value="${esc(x.due)}" placeholder="${esc(T('due'))}"></td><td class="r" style="width:90px">${evLinks(x.evidence)}</td>
+        <td style="width:28px"><button class="ghost small adel">×</button></td></tr>`).join('')}</tbody></table>
+      <div class="row" style="margin-top:8px"><button class="ghost small" id="aadd">＋ ${esc(T('addRow'))}</button><span class="spacer"></span><button id="asave">${esc(T('save'))}</button></div></div>` : ''}
+    ${oq ? `<div class="card">${head('open_questions')}<ul class="items">${oq.map((x) => `<li>${esc(x.text)}${x.owner ? ` <span class="muted small">· ${esc(T('followUp'))}：${esc(x.owner)}</span>` : ''}${evLinks(x.evidence)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>` : ''}
+    ${email ? `<div class="card">${head('email', `<a class="small" id="ecopy">${esc(T('copy'))}</a>`)}
+      <label class="f">${esc(T('subject'))}</label><input type="text" id="esub" value="${esc(email.subject)}">
+      <textarea id="ebody" rows="12" style="margin-top:8px">${esc(email.body)}</textarea><p class="muted tiny">${esc(T('emailNote'))}</p></div>` : ''}
+    ${a.usage.length ? `<div class="card"><h3>${esc(T('meetingUsage'))}</h3>${usageTable(a.usage, true)}<p class="muted tiny">${esc(T('estBill'))}</p></div>` : ''}`;
+  $$('a.ev', body).forEach((x) => x.onclick = () => jumpTo(+x.dataset.line));
+  $$('[data-seek]', body).forEach((x) => x.onclick = () => seek(+x.dataset.seek));
+  $('#aitpl').onchange = (e) => { S.aiTpl = e.target.value; renderAi(body, d); };
+  $('#aimgr').onclick = () => templatesDialog(() => { loadAi(id).then(() => renderAi(body, d)); });
+  const chosen = () => $$('.aisec', body).filter((c) => c.checked).map((c) => c.value);
+  $('#aigo').onclick = () => { const s = chosen(); if (!s.length) return; aiEstimateAndRun(id, tpl, s); };
+  $$('[data-regen]', body).forEach((b) => b.onclick = () => aiEstimateAndRun(id, tpl, [b.dataset.regen]));
+  if (actions) {
+    const rows = () => $$('table.acts tr', body).map((tr) => { const i = +tr.dataset.i; const o = actions[i] || { evidence: [] };
+      return { task: $('.atask', tr).value.trim(), owner: $('.aowner', tr).value.trim(), due: $('.adue', tr).value.trim(), done: $('.adone', tr).checked, evidence: o.evidence || [] }; });
+    const save = async (items) => { try { await api(`/api/meetings/${id}/ai/actions`, { method: 'PUT', body: JSON.stringify({ items }) }); await loadAi(id); renderAi(body, d); toast(T('saved')); } catch (e) { toast(e.message); } };
+    $('#asave').onclick = () => save(rows());
+    $$('.adone', body).forEach((c) => c.onchange = () => save(rows()));
+    $$('.adel', body).forEach((b) => b.onclick = () => { const i = +b.closest('tr').dataset.i; save(rows().filter((_, j) => j !== i)); });
+    $('#aadd').onclick = () => { actions.push({ task: '', owner: '', due: '', done: false, evidence: [] }); const tb = $('table.acts tbody', body);
+      const i = actions.length - 1; tb.insertAdjacentHTML('beforeend', `<tr data-i="${i}"><td><input type="checkbox" class="adone"></td><td><input type="text" class="atask"></td>
+        <td><input type="text" class="aowner" placeholder="${esc(T('owner'))}"></td><td><input type="text" class="adue" placeholder="${esc(T('due'))}"></td><td></td><td></td></tr>`); $('.atask', tb.lastElementChild).focus(); };
+    $('#acopy').onclick = () => { const md = rows().filter((x) => x.task).map((x) => `- [${x.done ? 'x' : ' '}] ${x.task}${x.owner ? ' @' + x.owner : ''}${x.due ? ` (${x.due})` : ''}`).join('\n'); copyText(md); };
+  }
+  if (email) $('#ecopy').onclick = () => copyText(`${T('subject')}: ${$('#esub').value}\n\n${$('#ebody').value}`);
+}
+
+function copyText(s) {
+  const done = () => toast(T('copied'));
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(s).then(done, () => fallback());
+  else fallback();
+  function fallback() { const t = document.createElement('textarea'); t.value = s; document.body.appendChild(t); t.select(); try { document.execCommand('copy'); done(); } catch (e) { toast(e.message); } t.remove(); }
+}
+
+function usageTable(groups, features) {
+  return `<table class="list"><thead><tr><th></th><th class="r">${esc(T('calls'))}</th><th class="r">${esc(T('tokensIn'))}</th><th class="r">${esc(T('tokensOut'))}</th><th class="r">${esc(T('cost'))}</th></tr></thead><tbody>
+    ${groups.map((g) => `<tr><td>${features ? esc(featName(g.key)) : g.href ? `<a href="${esc(g.href)}">${esc(g.label)}</a>` : esc(g.label || '—')}</td><td class="r num">${g.calls}</td><td class="r num">${fmtTok(g.tokens_in)}</td>
+      <td class="r num">${fmtTok(g.tokens_out)}</td><td class="r num">${esc(costText(g.cost))}</td></tr>`).join('')}</tbody></table>`;
+}
+
+async function aiEstimateAndRun(id, tpl, sections) {
+  const base = { template_id: tpl.id, sections, tone: S.aiTone || tpl.email_tone, lang: S.aiLang || '' };
+  let e;
+  try { e = await post(`/api/meetings/${id}/ai/estimate`, base); } catch (err) { toast(err.message, 5000); return; }
+  const rng = (r) => r[0] === r[1] ? fmtTok(r[0]) : `${fmtTok(r[0])}–${fmtTok(r[1])}`;
+  const withEmail = sections.includes('email');
+  modal(`<h3>${esc(T('estTitle'))}</h3>
+    <p class="small muted" style="margin-top:0">${esc(tpl.name)} · ${sections.map((s) => esc(T('sec_' + s))).join('、')} · ${esc(e.model)}</p>
+    <dl class="sizes"><dt>${esc(T('estCalls'))}</dt><dd class="num">${e.calls}</dd><dd></dd><dt>${esc(T('estIn'))}</dt><dd class="num">${rng(e.input)}</dd><dd></dd>
+      <dt>${esc(T('estOut'))}</dt><dd class="num">${rng(e.output)}</dd><dd></dd>
+      <dt>${esc(T('estCost'))}</dt><dd class="num"><b>${e.cost ? `${fmtMoney(e.cost[0], e.currency)} – ${fmtMoney(e.cost[1], e.currency)}` : '—'}</b></dd><dd></dd></dl>
+    ${withEmail ? `<div class="row small" style="margin-top:10px">${esc(T('tone'))} <select id="etone" style="width:auto">${['formal', 'brief'].map((t) => `<option value="${t}" ${t === base.tone ? 'selected' : ''}>${esc(T('tone_' + t))}</option>`).join('')}</select>
+      ${esc(T('emailLang'))} <select id="elang" style="width:auto"><option value="">${esc(T('sameLang'))}</option>${langOptions(base.lang)}</select></div>` : ''}
+    <p class="tiny muted">${esc(e.cost ? '' : T('estNoPrice') + ' · ')}${esc(e.calibrated ? T('estCal', { n: e.samples }) : T('estUncal'))}${e.reads_transcript ? ' · ' + esc(T('estReads')) : ''}</p>
+    ${e.needs_confirm ? `<p class="notice small">${esc(T('estOver', { v: fmtMoney(e.confirm_over, e.currency) }))}</p>` : ''}
+    <p class="tiny muted">${esc(T('estBill'))}</p>
+    <div class="row" style="margin-top:12px"><span class="spacer"></span><button id="mc">${esc(T('cancel'))}</button><button class="primary" id="mo">${esc(T('startRun'))}</button></div>`,
+  (bg, close) => {
+    $('#mc', bg).onclick = close;
+    $('#mo', bg).onclick = async () => {
+      const req = { ...base, confirm: true };
+      if ($('#etone', bg)) { req.tone = S.aiTone = $('#etone', bg).value; req.lang = S.aiLang = $('#elang', bg).value; }
+      close();
+      const go = async (extra) => { try { await post(`/api/meetings/${id}/ai/run`, { ...req, ...extra }); } catch (err) {
+        if (err.status === 409 && err.data && err.data.need === 'overwrite') { if (await confirmBox(T('overwriteEdited'))) return go({ overwrite_edited: true }); return; }
+        toast(err.message, 5000); return; }
+        await loadAi(id); if (S.tab === 'ai') renderTab(); schedulePoll(); };
+      go({});
+    };
+  });
+}
+
+function templatesDialog(onChange) {
+  const draw = async (bg) => {
+    const r = await api('/api/ai/templates');
+    $('#tplbody', bg).innerHTML = `<table class="list"><tbody>${r.templates.map((t) => `<tr><td><b>${esc(t.name)}</b> ${t.builtin ? `<span class="chip">${esc(T('builtin'))}</span>` : ''}
+      <div class="tiny muted">${t.sections.map((s) => esc(T('sec_' + s))).join('、')}${t.instructions && !t.builtin ? ' · ' + esc(t.instructions.slice(0, 60)) : ''}</div></td>
+      <td class="r" style="white-space:nowrap">${t.builtin ? '' : `<a class="small" data-edit="${esc(t.id)}">${esc(T('edit'))}</a> <a class="small error" data-del="${esc(t.id)}">${esc(T('del'))}</a>`}</td></tr>`).join('')}</tbody></table>`;
+    $$('[data-edit]', bg).forEach((a) => a.onclick = () => editTpl(bg, r, r.templates.find((t) => t.id === a.dataset.edit)));
+    $$('[data-del]', bg).forEach((a) => a.onclick = async () => { await api('/api/ai/templates/' + a.dataset.del, { method: 'DELETE' }); draw(bg); onChange(); });
+    $('#tplnew', bg).onclick = () => editTpl(bg, r, null);
+  };
+  const editTpl = (bg, r, t) => {
+    t = t || { name: '', sections: ['topics', 'decisions', 'actions', 'open_questions', 'email'], instructions: '', email_tone: 'formal' };
+    $('#tplbody', bg).innerHTML = `<label class="f">${esc(T('tplName'))}</label><input type="text" id="tn" value="${esc(t.name)}">
+      <label class="f">${esc(T('tplSections'))}</label><div class="row">${r.sections.map((s) => `<label class="small switch"><input type="checkbox" class="ts" value="${s}" ${t.sections.includes(s) ? 'checked' : ''}> ${esc(T('sec_' + s))}</label>`).join('')}</div>
+      <label class="f">${esc(T('tone'))}</label><select id="tt" style="width:auto">${['formal', 'brief'].map((x) => `<option value="${x}" ${x === t.email_tone ? 'selected' : ''}>${esc(T('tone_' + x))}</option>`).join('')}</select>
+      <label class="f">${esc(T('tplInstr'))} <span class="tiny muted" id="tc"></span></label><textarea id="ti" rows="5" maxlength="${r.max_instructions}">${esc(t.instructions)}</textarea>
+      <div class="row" style="margin-top:12px"><span class="spacer"></span><button id="tback">${esc(T('cancel'))}</button><button class="primary" id="tsave">${esc(T('save'))}</button></div>`;
+    const cnt = () => { $('#tc', bg).textContent = `${$('#ti', bg).value.length} / ${r.max_instructions}`; }; $('#ti', bg).oninput = cnt; cnt();
+    $('#tback', bg).onclick = () => draw(bg);
+    $('#tsave', bg).onclick = async () => {
+      const body = { id: t.id || '', name: $('#tn', bg).value, sections: $$('.ts', bg).filter((c) => c.checked).map((c) => c.value), instructions: $('#ti', bg).value, email_tone: $('#tt', bg).value };
+      try { if (t.id) await api('/api/ai/templates/' + t.id, { method: 'PUT', body: JSON.stringify(body) }); else await post('/api/ai/templates', body); draw(bg); onChange(); } catch (e) { toast(e.message); }
+    };
+  };
+  modal(`<div class="row"><h3 style="margin:0">${esc(T('manageTpl'))}</h3><span class="spacer"></span><button class="ghost small" id="tplnew">＋ ${esc(T('newTpl'))}</button></div>
+    <div id="tplbody" style="margin-top:10px;max-height:60vh;overflow:auto"></div>
+    <div class="row" style="margin-top:12px"><span class="spacer"></span><button id="tclose">${esc(T('close'))}</button></div>`,
+  (bg, close) => { $('#tclose', bg).onclick = close; draw(bg); });
+}
+
+// ---------------- usage page (PRD 5.9 U3) ----------------
+async function renderUsage(main, menu) {
+  main.innerHTML = `<div class="page"><div class="head">${menu}<h2>${esc(T('usagePage'))}</h2></div><p class="muted">…</p></div>`;
+  const tz = -new Date().getTimezoneOffset();
+  const u = await api('/api/usage?tz=' + tz);
+  const kpi = (g, k) => `<div class="kpi"><div class="v num">${esc(costText(g.cost))}</div><div class="k">${esc(T(k))} · ${fmtTok(g.tokens_in + g.tokens_out)} tokens · ${g.calls} ${esc(T('calls'))}</div></div>`;
+  const days = []; const start = new Date(); start.setHours(0, 0, 0, 0); start.setDate(start.getDate() - 29);
+  for (let i = 0; i < 30; i++) { const x = new Date(start); x.setDate(start.getDate() + i);
+    const key = `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`; days.push(u.days.find((g) => g.key === key) || { key, tokens_in: 0, tokens_out: 0, calls: 0, cost: {} }); }
+  const max = Math.max(1, ...days.map((g) => g.tokens_in + g.tokens_out));
+  const meetings = u.meetings.map((g) => ({ ...g, href: g.key && g.label !== '(已删除)' ? '#/m/' + g.key : '' }));
+  main.innerHTML = `<div class="page"><div class="head">${menu}<h2>${esc(T('usagePage'))}</h2><span class="spacer"></span><a class="small" href="/api/usage.csv?tz=${tz}">${esc(T('usageCsv'))}</a></div>
+    <div class="kpis">${kpi(u.today, 'today')}${kpi(u.month, 'thisMonth')}${kpi(u.all, 'allTime')}</div>
+    ${u.all.calls ? '' : `<p class="muted">${esc(T('noUsage'))}</p>`}
+    <div class="card"><h3>${esc(T('last30'))}</h3><div class="days">${days.map((g) => `<div class="day" title="${esc(g.key)} · ${fmtTok(g.tokens_in + g.tokens_out)} tokens · ${esc(costText(g.cost))}">
+      <div class="b" style="height:${Math.round(100 * (g.tokens_in + g.tokens_out) / max)}%"></div></div>`).join('')}</div>
+      <div class="row tiny muted"><span>${esc(days[0].key)}</span><span class="spacer"></span><span>${esc(days[29].key)}</span></div></div>
+    ${u.features.length ? `<div class="card"><h3>${esc(T('byFeature'))}</h3>${usageTable(u.features, true)}</div>` : ''}
+    ${u.models.length ? `<div class="card"><h3>${esc(T('byModel'))}</h3>${usageTable(u.models.map((g) => ({ ...g, label: g.key || T('f_legacy') })), false)}</div>` : ''}
+    ${meetings.length ? `<div class="card"><h3>${esc(T('byMeeting'))}</h3>${usageTable(meetings, false)}</div>` : ''}
+    <p class="muted tiny">${esc(T('estBill'))}</p></div>`;
+}
+
+// ---------------- settings: AI processing & prices ----------------
+async function aiSettingsCard(el) {
+  const s = await api('/api/settings/ai');
+  const rows = Object.entries(s.prices).map(([m, p]) => ({ model: m, ...p }));
+  if (!rows.length && s.model) rows.push({ model: s.model, input: '', output: '', currency: 'CNY' });
+  const rowHtml = (r) => `<tr><td><input type="text" class="pm" value="${esc(r.model)}"></td><td><input type="number" step="any" min="0" class="pi" value="${esc(r.input)}"></td>
+    <td><input type="number" step="any" min="0" class="po" value="${esc(r.output)}"></td><td><select class="pc">${s.currencies.map((c) => `<option ${c === r.currency ? 'selected' : ''}>${c}</option>`).join('')}</select></td>
+    <td><button class="ghost small pdel">×</button></td></tr>`;
+  el.innerHTML = `<h3>${esc(T('aiSettings'))}</h3>
+    <label class="switch"><input type="checkbox" id="aiauto" ${s.auto ? 'checked' : ''}> ${esc(T('aiAuto'))}</label>
+    <label class="f">${esc(T('prices'))}</label>
+    <table class="list prices"><thead><tr><th>${esc(T('model'))}</th><th>${esc(T('inPrice'))}</th><th>${esc(T('outPrice'))}</th><th>${esc(T('currency'))}</th><th></th></tr></thead><tbody id="ptb">${rows.map(rowHtml).join('')}</tbody></table>
+    <button class="ghost small" id="padd" style="margin-top:6px">＋ ${esc(T('addRow'))}</button>
+    ${s.presets.length ? `<p class="tiny muted">${esc(T('presetHint'))}${s.presets.map((p) => `${esc(p.model)} $${p.input}/$${p.output}`).join(' · ')}</p>` : ''}
+    <label class="f">${esc(T('confirmOver'))}</label><div class="row">${s.currencies.map((c) => `<label class="small">${c} <input type="number" step="any" min="0" class="co" data-c="${c}" value="${s.confirm_over[c]}" style="width:90px"></label>`).join('')}</div>
+    <div class="row" style="margin-top:12px"><span class="spacer"></span><button class="primary" id="aisave">${esc(T('save'))}</button></div>`;
+  const bindDel = () => $$('.pdel', el).forEach((b) => b.onclick = () => b.closest('tr').remove());
+  bindDel();
+  $('#padd', el).onclick = () => { $('#ptb', el).insertAdjacentHTML('beforeend', rowHtml({ model: '', input: '', output: '', currency: 'CNY' })); bindDel(); };
+  $('#aisave', el).onclick = async () => {
+    const prices = {};
+    for (const tr of $$('#ptb tr', el)) { const m = $('.pm', tr).value.trim(); if (!m || $('.pi', tr).value === '') continue;
+      prices[m] = { input: +$('.pi', tr).value, output: +($('.po', tr).value || 0), currency: $('.pc', tr).value }; }
+    const confirm_over = {}; $$('.co', el).forEach((i) => { confirm_over[i.dataset.c] = +i.value; });
+    try { await api('/api/settings/ai', { method: 'PUT', body: JSON.stringify({ prices, confirm_over, auto: $('#aiauto', el).checked }) }); toast(T('saved')); } catch (e) { toast(e.message); }
+  };
 }
 
 boot().catch((e) => { document.body.textContent = 'Error: ' + e.message; });

@@ -12,6 +12,7 @@ mod bench;
 mod config;
 mod diarize;
 mod jobs;
+mod ai;
 mod live;
 mod manage;
 mod state;
@@ -80,6 +81,7 @@ async fn main() -> Result<()> {
         jobs: tx,
         progress: Mutex::new(HashMap::new()),
         translating: Mutex::new(HashMap::new()),
+        ai_running: Mutex::new(HashMap::new()),
         #[cfg(feature = "local-asr")]
         asr_cache: Mutex::new(None),
         #[cfg(feature = "local-asr")]

@@ -3,6 +3,7 @@
 use crate::asr::CloudAsrConfig;
 use crate::config::{AsrMode, Config, Profile};
 use anyhow::Result;
+use mra_core::ai::{Recording, UsageSink};
 use mra_core::db::Db;
 use mra_core::llm::{region_presets, OpenAiCompatClient, ProviderConfig};
 use mra_core::model::UiLang;
@@ -25,6 +26,7 @@ pub struct AppState {
     pub jobs: mpsc::UnboundedSender<String>,
     pub progress: Mutex<HashMap<String, JobProgress>>,
     pub translating: Mutex<HashMap<String, crate::translate::TlProgress>>,
+    pub ai_running: Mutex<HashMap<String, crate::ai::AiProgress>>,
     #[cfg(feature = "local-asr")]
     pub asr_cache: Mutex<Option<Arc<crate::asr::local::LocalAsr>>>,
     #[cfg(feature = "local-asr")]
@@ -177,7 +179,9 @@ impl AppState {
     }
 
     pub fn is_busy(&self, id: &str) -> bool {
-        self.progress.lock().unwrap().contains_key(id) || self.translating.lock().unwrap().get(id).is_some_and(|p| p.running)
+        self.progress.lock().unwrap().contains_key(id)
+            || self.translating.lock().unwrap().get(id).is_some_and(|p| p.running)
+            || self.ai_running.lock().unwrap().get(id).is_some_and(|p| p.running)
     }
 
     pub fn cloud_asr_settings(&self) -> CloudAsrConfig {
@@ -208,6 +212,30 @@ impl AppState {
             return Ok(None);
         }
         Ok(Some(OpenAiCompatClient::new(provider_config(&self.cfg.region, &s), s.api_key)?))
+    }
+
+    /// The LLM client with every call recorded in the usage ledger
+    /// (PRD 5.9 U2). `feature` "pipeline" splits refine and AI calls.
+    pub fn llm_recording(&self, feature: &'static str, meeting_id: Option<&str>) -> Result<Option<Recording<OpenAiCompatClient>>> {
+        let Some(c) = self.llm_client()? else { return Ok(None) };
+        let db = self.db.clone();
+        let presets = c.cfg.caps.prices.clone();
+        let provider = c.cfg.name.clone();
+        let mid = meeting_id.map(str::to_string);
+        let sink: UsageSink = Arc::new(move |req, u, ms| {
+            let f = match feature {
+                "pipeline" if req.system == mra_core::refine::system_prompt() => "refine",
+                "pipeline" => mra_core::ai::FEATURE_GENERATE,
+                f => f,
+            };
+            let db = db.lock().unwrap();
+            let price = mra_core::ai::price_for(&db, &req.model, &presets).ok().flatten();
+            let rec = mra_core::ai::usage_record(mid.as_deref(), f, &provider, req, u, ms, price.as_ref());
+            if let Err(e) = mra_core::ai::record_usage(&db, &rec) {
+                tracing::warn!("usage ledger: {e:#}");
+            }
+        });
+        Ok(Some(Recording { inner: c, sink }))
     }
 
     pub fn set_progress(&self, id: &str, stage: &str, done: usize, total: usize) {

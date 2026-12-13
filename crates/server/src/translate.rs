@@ -158,7 +158,7 @@ pub async fn start(State(state): State<Shared>, Path(id): Path<String>, Json(r):
 }
 
 async fn run(state: &Shared, id: &str, lang: &str) -> anyhow::Result<()> {
-    let client = state.llm_client()?.ok_or_else(|| anyhow::anyhow!("no AI key configured"))?;
+    let client = state.llm_recording("translate", Some(id))?.ok_or_else(|| anyhow::anyhow!("no AI key configured"))?;
     let model = state.llm_settings().summary_model;
     let (all, summary) = {
         let db = state.db.lock().unwrap();

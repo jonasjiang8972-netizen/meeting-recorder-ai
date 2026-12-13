@@ -138,7 +138,7 @@ async fn session(state: Shared, socket: WebSocket, lang: String) {
     let st = state.clone();
     let out = out_tx.clone();
     let tl_task = tokio::spawn(async move {
-        let client = if translate { st.llm_client().ok().flatten() } else { None };
+        let client = if translate { st.llm_recording("live", None).ok().flatten() } else { None };
         let model = st.llm_settings().summary_model;
         let mut ctx: Vec<mra_core::model::Segment> = Vec::new();
         while let Some((seq, text)) = tl_rx.recv().await {

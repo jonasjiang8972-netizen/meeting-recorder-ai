@@ -347,7 +347,7 @@ fn dominant_lang<'a>(u: impl Iterator<Item = &'a Utterance>) -> String {
 }
 
 async fn summarize(state: &Shared, id: &str) -> Result<()> {
-    let client = state.llm_client()?;
+    let client = state.llm_recording("pipeline", Some(id))?;
     let s = state.llm_settings();
     let opt = PipelineOptions {
         ui_lang: state.ui_lang(),
@@ -361,6 +361,16 @@ async fn summarize(state: &Shared, id: &str) -> Result<()> {
     let progress: pipeline::Progress = Arc::new(move |stage: &str, d, t| st.set_progress(&idc, stage, d, t));
     let client_ref = client.as_ref().map(|c| c as &dyn mra_core::llm::LlmClient);
     let db = state.db.clone();
-    pipeline::process_meeting(&db, client_ref, id, None, &opt, progress).await?;
+    // PRD 5.9: the AI pass of the meeting's template replaces the plain
+    // summary; with auto-generation off only refine runs.
+    let mut template = {
+        let d = db.lock().unwrap();
+        let tid = d.get_meeting(id)?.and_then(|m| m.template_id).unwrap_or_else(|| mra_core::ai::DEFAULT_TEMPLATE.into());
+        mra_core::ai::template(&d, &tid)?
+    };
+    if !crate::ai::auto_enabled(state) {
+        template.sections.clear();
+    }
+    mra_core::ai::process_meeting(&db, client_ref, id, None, &opt, template, progress).await?;
     Ok(())
 }

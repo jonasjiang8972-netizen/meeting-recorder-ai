@@ -46,6 +46,16 @@ pub fn not_found() -> ApiError {
 
 pub type R<T> = Result<T, ApiError>;
 
+/// Content-Disposition for a download with a UTF-8 file name.
+pub fn attachment(fname: &str) -> String {
+    let enc: String = fname
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect();
+    let ext = fname.rsplit('.').next().unwrap_or("bin");
+    format!("attachment; filename=\"download.{ext}\"; filename*=UTF-8''{enc}")
+}
+
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
@@ -61,6 +71,16 @@ pub fn router(state: Shared) -> Router {
         .route("/api/meetings/{id}/export/{fmt}", get(export_meeting))
         .route("/api/meetings/{id}/translate", post(crate::translate::start))
         .route("/api/meetings/{id}/live-captions", get(crate::live::get))
+        .route("/api/meetings/{id}/ai", get(crate::ai::get))
+        .route("/api/meetings/{id}/ai/estimate", post(crate::ai::estimate))
+        .route("/api/meetings/{id}/ai/run", post(crate::ai::run))
+        .route("/api/meetings/{id}/ai/actions", put(crate::ai::put_actions))
+        .route("/api/meetings/{id}/ai/actions.csv", get(crate::ai::actions_csv))
+        .route("/api/ai/templates", get(crate::ai::list_templates).post(crate::ai::create_template))
+        .route("/api/ai/templates/{tid}", put(crate::ai::update_template).delete(crate::ai::delete_template))
+        .route("/api/usage", get(crate::ai::usage))
+        .route("/api/usage.csv", get(crate::ai::usage_csv))
+        .route("/api/settings/ai", get(crate::ai::get_prices).put(crate::ai::put_prices))
         .route("/api/live", get(crate::live::ws))
         .route("/api/meetings/{id}/translation/{lang}", get(crate::translate::get_one).delete(crate::translate::delete_one))
         .route("/api/meetings/{id}/audio/{kind}", get(crate::manage::audio))
@@ -247,6 +267,7 @@ async fn create_meeting(State(state): State<Shared>, mut mp: Multipart) -> R<Jso
     let mut num_speakers = 0i32;
     let mut tracks: Vec<(TrackKind, String)> = Vec::new();
     let mut live = String::new();
+    let mut template_id: Option<String> = None;
     let res: R<()> = async {
         while let Some(mut f) = mp.next_field().await.map_err(|e| bad(e.to_string()))? {
             let name = f.name().unwrap_or("").to_string();
@@ -256,6 +277,14 @@ async fn create_meeting(State(state): State<Shared>, mut mp: Multipart) -> R<Jso
                 "num_speakers" => num_speakers = f.text().await.unwrap_or_default().trim().parse().unwrap_or(0),
                 // Live captions recorded with this meeting (PRD 5.8 T6), JSON.
                 "live_captions" => live = f.text().await.map_err(|e| bad(e.to_string()))?,
+                // Meeting type for the AI pass (PRD 5.9 A7).
+                "template" => {
+                    let t = f.text().await.unwrap_or_default();
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        template_id = Some(t.chars().take(64).collect());
+                    }
+                }
                 "mic" | "system" | "file" => {
                     let kind = if name == "system" { TrackKind::System } else { TrackKind::Mic };
                     if tracks.iter().any(|t| t.0 == kind) {
@@ -296,7 +325,7 @@ async fn create_meeting(State(state): State<Shared>, mut mp: Multipart) -> R<Jso
         started_at: chrono::Utc::now().timestamp_millis(),
         duration_ms: 0,
         domain_id: None,
-        template_id: None,
+        template_id,
         cloud_policy: policy,
         status: MeetingStatus::Transcribing,
         folder: dir.to_string_lossy().into_owned(),
@@ -356,6 +385,8 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
     let (tin, tout, cost) = db.usage(&id)?;
     let tl_bytes = crate::translate::size(&db.conn, &id);
     let live_bytes = crate::live::size(&db.conn, &id);
+    let ai_bytes = crate::ai::size(&db.conn, &id);
+    let ai_usage = mra_core::ai::meeting_usage(&db, &id)?;
     let live_count: i64 = db.conn.query_row("SELECT COUNT(*) FROM web_live_captions WHERE meeting_id=?1", [&id], |r| r.get(0))?;
     let progress = state.progress.lock().unwrap().get(&id).cloned();
     drop(st);
@@ -363,7 +394,7 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
     let translations = crate::translate::summary(&state, &id)?;
     Ok(Json(json!({
         "translations": translations, "translations_bytes": tl_bytes,
-        "live_captions": live_count, "live_bytes": live_bytes,
+        "live_captions": live_count, "live_bytes": live_bytes, "ai_bytes": ai_bytes, "ai_usage": ai_usage,
         "meeting": m, "segments": segments, "summary": summary, "analysis": analysis, "speakers": speakers,
         "language": language, "error": error, "corrections": corrections, "progress": progress,
         "usage": {"tokens_in": tin, "tokens_out": tout, "cost_usd": cost},
@@ -458,6 +489,7 @@ pub fn render_export(state: &Shared, id: &str, fmt: &str, q: &ExportQ) -> R<(Vec
     let m = db.get_meeting(id)?.ok_or_else(not_found)?;
     let segs = db.segments(id)?;
     let mins = db.latest_summary(id)?.map(|x| x.3).unwrap_or_default();
+    let ai_md = crate::ai::markdown(&db, id)?;
     drop(db);
     let mut name = export::archive_name(&m);
     if let Some((lines, tmins)) = &tl {
@@ -486,12 +518,23 @@ pub fn render_export(state: &Shared, id: &str, fmt: &str, q: &ExportQ) -> R<(Vec
     }
     let (body, ctype, ext): (Vec<u8>, &str, &str) = match fmt {
         "md" => {
-            let mut s = export::minutes_markdown(&m, &mins, ui)?;
+            let mut s = match &ai_md {
+                Some(a) => format!("# {}\n\n{a}", m.title),
+                None => export::minutes_markdown(&m, &mins, ui)?,
+            };
             s.push_str("\n---\n\n");
             s.push_str(&export::transcript_text(&segs, ui));
             (s.into_bytes(), "text/markdown; charset=utf-8", "md")
         }
-        "txt" => (export::transcript_text(&segs, ui).into_bytes(), "text/plain; charset=utf-8", "txt"),
+        "txt" => {
+            let mut s = String::new();
+            if let Some(a) = &ai_md {
+                s.push_str(a);
+                s.push_str("\n---\n\n");
+            }
+            s.push_str(&export::transcript_text(&segs, ui));
+            (s.into_bytes(), "text/plain; charset=utf-8", "txt")
+        }
         "docx" => (
             export::minutes_docx(&m, &mins, &segs, ui)?,
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
