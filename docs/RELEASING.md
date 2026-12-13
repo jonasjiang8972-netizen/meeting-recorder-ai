@@ -18,6 +18,9 @@ node scripts/version.mjs set 0.2.0     # 同步改 Cargo.toml / tauri.conf.json 
 git tag v0.2.0 && git push origin main v0.2.0
 ```
 
+不方便推 tag 时：提交推到 main 后，在 [Actions → Release](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/actions/workflows/release.yml)
+点 Run workflow（分支选 main），流程会自己创建 tag `v<版本号>`。
+
 `.github/workflows/release.yml` 会：
 
 1. 检查 tag、三个版本号、CHANGELOG 一致；该版本已发布过则拒绝（版本不覆盖）。

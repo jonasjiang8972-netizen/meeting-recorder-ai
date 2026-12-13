@@ -13,6 +13,8 @@ name: Release
 on:
   push:
     tags: ["v*.*.*"]
+  # Or run it from the Actions tab on main: it creates the tag v<version> itself.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -36,7 +38,10 @@ jobs:
       - id: v
         name: Check tag, app version and changelog agree
         run: |
-          echo "version=$(node scripts/version.mjs check '${{ github.ref_name }}')" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.ref_type }}" = branch ] && [ "${{ github.ref_name }}" != main ]; then
+            echo "::error::run releases from main or a vX.Y.Z tag"; exit 1
+          fi
+          echo "version=$(node scripts/version.mjs check ${{ github.ref_type == 'tag' && github.ref_name || '' }})" >> "$GITHUB_OUTPUT"
           node scripts/updater-keys.mjs check --release
           echo "sign_gen=$(node scripts/updater-keys.mjs sign-gen)" >> "$GITHUB_OUTPUT"
       - name: Signing key for this generation exists
