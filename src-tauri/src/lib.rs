@@ -3,6 +3,8 @@
 mod ai_cmds;
 pub mod audio;
 mod commands;
+#[cfg(test)]
+mod hang_tests;
 mod keychain;
 mod live;
 mod speakers;

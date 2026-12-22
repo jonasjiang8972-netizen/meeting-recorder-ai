@@ -418,6 +418,12 @@ pub fn transcribe_wav(
     Ok(chunks.len())
 }
 
+/// Length of a saved track, from its WAV header; None if unreadable.
+pub fn wav_duration_ms(path: &Path) -> Option<i64> {
+    let r = hound::WavReader::open(path).ok()?;
+    Some(r.duration() as i64 * 1000 / r.spec().sample_rate.max(1) as i64)
+}
+
 /// Prepends up to PRE_ROLL samples of history before a VAD segment.
 fn with_pre_roll(history: &VecDeque<f32>, hist_start: i64, seg_start: i64, seg: &[f32]) -> Vec<f32> {
     let from = (seg_start - PRE_ROLL as i64).max(hist_start);

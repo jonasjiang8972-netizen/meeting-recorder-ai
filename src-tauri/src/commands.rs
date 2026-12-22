@@ -51,7 +51,7 @@ fn macos_ok(v: &str) -> bool {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn app_info(app: tauri::AppHandle, state: State<AppState>) -> AppInfo {
     let os_version = sysinfo::System::os_version().unwrap_or_default();
     let platform = std::env::consts::OS.to_string();
@@ -77,7 +77,7 @@ pub fn app_info(app: tauri::AppHandle, state: State<AppState>) -> AppInfo {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_setting(state: State<AppState>, key: String) -> Option<String> {
     state.setting(&key)
 }
@@ -87,19 +87,19 @@ pub fn set_setting(state: State<AppState>, key: String, value: String) -> CmdRes
     state.db.lock().unwrap().set_setting(&key, &value).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn input_devices() -> Vec<String> {
     crate::audio::input_devices()
 }
 
 // ---------------------------------------------------------------- meetings
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_meetings(state: State<AppState>, limit: Option<i64>, offset: Option<i64>) -> CmdResult<Vec<Meeting>> {
     state.db.lock().unwrap().list_meetings(limit.unwrap_or(200), offset.unwrap_or(0)).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_meetings(state: State<AppState>, q: String) -> CmdResult<Vec<Meeting>> {
     let db = state.db.lock().unwrap();
     let ids = db.search(&q).map_err(err)?;
@@ -125,7 +125,7 @@ pub struct MinutesView {
     minutes: Minutes,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_meeting(state: State<AppState>, id: String) -> CmdResult<MeetingDetail> {
     let db = state.db.lock().unwrap();
     let meeting = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
@@ -178,15 +178,16 @@ pub fn update_meeting(state: State<AppState>, id: String, patch: MeetingPatch) -
 
 /// F-46: deletes audio, text, minutes and cloud-call records; the folder is
 /// removed from disk.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_meeting(state: State<AppState>, id: String) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    if let Some(m) = db.get_meeting(&id).map_err(err)? {
+    let meeting = state.db.lock().unwrap().get_meeting(&id).map_err(err)?;
+    if let Some(m) = meeting {
         let folder = std::path::Path::new(&m.folder);
         if folder.starts_with(&state.meetings_dir) && folder.exists() {
             std::fs::remove_dir_all(folder).map_err(err)?;
         }
     }
+    let db = state.db.lock().unwrap();
     mra_core::store::delete_meeting(&db, &id).map_err(err)?;
     db.delete_meeting(&id).map_err(err)
 }
@@ -433,13 +434,16 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
 }
 
 /// Keeps transcript.txt / minutes.md / minutes.docx next to the audio (F-41).
-fn write_archive(state: &AppState, meeting_id: &str) {
-    let db = state.db.lock().unwrap();
-    let (Ok(Some(m)), Ok(segs)) = (db.get_meeting(meeting_id), db.segments(meeting_id)) else { return };
+pub(crate) fn write_archive(state: &AppState, meeting_id: &str) {
     let ui = state.ui_lang();
+    let (m, segs, minutes) = {
+        let db = state.db.lock().unwrap();
+        let (Ok(Some(m)), Ok(segs)) = (db.get_meeting(meeting_id), db.segments(meeting_id)) else { return };
+        (m, segs, db.latest_summary(meeting_id).ok().flatten())
+    };
     let dir = std::path::Path::new(&m.folder);
     let _ = std::fs::write(dir.join("transcript.txt"), export::transcript_text(&segs, ui));
-    if let Ok(Some((_, _, _, mins))) = db.latest_summary(meeting_id) {
+    if let Some((_, _, _, mins)) = minutes {
         if let Ok(md) = export::minutes_markdown(&m, &mins, ui) {
             let _ = std::fs::write(dir.join("minutes.md"), md);
         }
@@ -462,6 +466,41 @@ pub fn process_meeting(app: AppHandle, state: State<AppState>, id: String, regen
     Ok(())
 }
 
+/// Sets a meeting's missing duration from its longest saved track.
+fn fill_duration(state: &AppState, id: &str) {
+    let tracks = state.db.lock().unwrap().tracks(id).unwrap_or_default();
+    let ms = tracks.iter().filter_map(|(_, p, _)| recorder::wav_duration_ms(std::path::Path::new(p))).max().unwrap_or(0);
+    if ms == 0 {
+        return;
+    }
+    let db = state.db.lock().unwrap();
+    if let Ok(Some(mut m)) = db.get_meeting(id) {
+        if m.duration_ms == 0 {
+            m.duration_ms = ms;
+            if let Err(e) = db.update_meeting(&m) {
+                tracing::warn!("duration of {id} not saved: {e:#}");
+            }
+        }
+    }
+}
+
+/// Meetings recovered by v0.2.0 were left with a zero duration.
+pub(crate) fn fill_missing_durations(state: &AppState) {
+    let zero: Vec<String> = state
+        .db
+        .lock()
+        .unwrap()
+        .list_meetings(10_000, 0)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.duration_ms == 0 && m.status != MeetingStatus::Recording)
+        .map(|m| m.id)
+        .collect();
+    for id in zero {
+        fill_duration(state, &id);
+    }
+}
+
 /// Startup: resume meetings interrupted by a crash or a lost network (F-05, PRD 4.6).
 pub fn resume_unfinished(app: &AppHandle) {
     let state = app.state::<AppState>();
@@ -478,6 +517,8 @@ pub fn resume_unfinished(app: &AppHandle) {
         .filter(|m| m.status == MeetingStatus::Recording)
         .map(|m| m.id)
         .collect();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || fill_missing_durations(&app2.state::<AppState>()));
     for id in crashed {
         let app2 = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -494,6 +535,7 @@ pub fn resume_unfinished(app: &AppHandle) {
                     tracing::warn!("recovery of {path} failed: {e:#}");
                 }
             }
+            fill_duration(&state, &id);
             {
                 let mut db = state.db.lock().unwrap();
                 let _ = db.update_meeting_status(&id, MeetingStatus::Transcribing);
@@ -542,13 +584,17 @@ pub fn set_action_done(state: State<AppState>, meeting_id: String, index: usize,
 
 // ---------------------------------------------------------------- export
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_meeting(state: State<AppState>, id: String, format: String, path: String) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    let m = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
-    let segs = db.segments(&id).map_err(err)?;
-    let mins = db.latest_summary(&id).map_err(err)?.map(|x| x.3).unwrap_or_default();
     let ui = state.ui_lang();
+    let (m, segs, mins) = {
+        let db = state.db.lock().unwrap();
+        (
+            db.get_meeting(&id).map_err(err)?.ok_or("not found")?,
+            db.segments(&id).map_err(err)?,
+            db.latest_summary(&id).map_err(err)?.map(|x| x.3).unwrap_or_default(),
+        )
+    };
     match format.as_str() {
         "md" => std::fs::write(&path, export::minutes_markdown(&m, &mins, ui).map_err(err)?),
         "docx" => std::fs::write(&path, export::minutes_docx(&m, &mins, &segs, ui).map_err(err)?),
@@ -558,12 +604,13 @@ pub fn export_meeting(state: State<AppState>, id: String, format: String, path: 
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn minutes_markdown(state: State<AppState>, id: String) -> CmdResult<String> {
+    let ui = state.ui_lang();
     let db = state.db.lock().unwrap();
     let m = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
     let mins = db.latest_summary(&id).map_err(err)?.map(|x| x.3).unwrap_or_default();
-    export::minutes_markdown(&m, &mins, state.ui_lang()).map_err(err)
+    export::minutes_markdown(&m, &mins, ui).map_err(err)
 }
 
 #[derive(Serialize)]
@@ -571,7 +618,7 @@ pub struct DefaultExportName {
     name: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn default_export_name(state: State<AppState>, id: String) -> CmdResult<DefaultExportName> {
     let m = state.db.lock().unwrap().get_meeting(&id).map_err(err)?.ok_or("not found")?;
     Ok(DefaultExportName { name: export::archive_name(&m) })
@@ -580,10 +627,9 @@ pub fn default_export_name(state: State<AppState>, id: String) -> CmdResult<Defa
 // ---------------------------------------------------------------- privacy
 
 /// F-34: what would be sent for the first chunk, after redaction.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_cloud_payload(state: State<AppState>, id: String) -> CmdResult<String> {
-    let db = state.db.lock().unwrap();
-    let segs = db.segments(&id).map_err(err)?;
+    let segs = state.db.lock().unwrap().segments(&id).map_err(err)?;
     let chunks = make_chunks(&segs, 1500, state.ui_lang());
     let text = chunks.first().map(|c| c.text.clone()).unwrap_or_default();
     if state.setting("redact_enabled").as_deref() == Some("0") {
@@ -604,7 +650,7 @@ pub struct DomainView {
     count: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_domains(state: State<AppState>) -> CmdResult<Vec<DomainView>> {
     Ok(state
         .db
@@ -624,12 +670,12 @@ pub fn create_domain(state: State<AppState>, name: String) -> CmdResult<String> 
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_terms(state: State<AppState>, domain_id: String) -> CmdResult<Vec<Term>> {
     state.db.lock().unwrap().terms(&domain_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_terms_file(state: State<AppState>, domain_id: String, path: String) -> CmdResult<usize> {
     let content = std::fs::read_to_string(&path).map_err(err)?;
     let is_csv = path.to_lowercase().ends_with(".csv");
@@ -671,15 +717,11 @@ pub struct ProvidersView {
     active: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_providers(state: State<AppState>) -> CmdResult<ProvidersView> {
     let region = state.setting("region").unwrap_or_else(|| "cn".into());
-    let saved = state
-        .db
-        .lock()
-        .unwrap()
-        .providers()
-        .map_err(err)?
+    let providers = state.db.lock().unwrap().providers().map_err(err)?;
+    let saved = providers
         .into_iter()
         .map(|(config, keyref)| ProviderView {
             key_masked: keychain::get(&keyref).ok().flatten().map(|k| keychain::masked(&k)),
@@ -689,7 +731,7 @@ pub fn get_providers(state: State<AppState>) -> CmdResult<ProvidersView> {
     Ok(ProvidersView { presets: region_presets(&region), saved, active: state.setting("provider_active") })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_provider(state: State<AppState>, config: ProviderConfig, api_key: Option<String>) -> CmdResult<()> {
     let keyref = format!("provider:{}", config.id);
     if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {
@@ -703,7 +745,7 @@ pub fn save_provider(state: State<AppState>, config: ProviderConfig, api_key: Op
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_provider(state: State<AppState>, id: String) -> CmdResult<()> {
     keychain::delete(&format!("provider:{id}")).map_err(err)?;
     state.db.lock().unwrap().delete_provider(&id).map_err(err)
@@ -738,7 +780,7 @@ pub struct PackView {
     languages: Vec<langpack::Language>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_langpacks(state: State<AppState>) -> Vec<PackView> {
     state
         .hub
@@ -774,7 +816,7 @@ pub async fn install_langpack(app: AppHandle, state: State<'_, AppState>, id: St
     res.map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_langpack(state: State<AppState>, id: String) -> CmdResult<()> {
     state.hub.unload_all();
     models::remove_pack(state.hub.catalog(), state.hub.models_dir(), &id).map_err(err)

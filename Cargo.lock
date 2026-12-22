@@ -2668,7 +2668,7 @@ dependencies = [
 
 [[package]]
 name = "meeting-recorder-ai"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "bzip2 0.5.2",
@@ -2789,7 +2789,7 @@ dependencies = [
 
 [[package]]
 name = "mra-asr"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "hound",
@@ -2801,7 +2801,7 @@ dependencies = [
 
 [[package]]
 name = "mra-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",

@@ -39,6 +39,8 @@ pub struct AsrHub {
     threads: i32,
     recognizers: Mutex<HashMap<EngineKind, Arc<OfflineRecognizer>>>,
     lid: Mutex<Option<Arc<SpokenLanguageIdentification>>>,
+    /// Held while a recognizer loads, so two tracks never load the same model twice.
+    loading: Mutex<()>,
 }
 
 impl AsrHub {
@@ -51,6 +53,7 @@ impl AsrHub {
             threads: ((cores.saturating_sub(1)) / 2).max(1) as i32,
             recognizers: Mutex::new(HashMap::new()),
             lid: Mutex::new(None),
+            loading: Mutex::new(()),
         }
     }
 
@@ -119,6 +122,10 @@ impl AsrHub {
         if let Some(r) = self.recognizers.lock().unwrap().get(&kind) {
             return Ok(r.clone());
         }
+        let _loading = self.loading.lock().unwrap();
+        if let Some(r) = self.recognizers.lock().unwrap().get(&kind) {
+            return Ok(r.clone());
+        }
         let p = self.catalog.pack_for_engine(kind).ok_or_else(|| anyhow!("no pack for {kind:?}"))?;
         if !self.is_installed(p) {
             return Err(anyhow!("language pack '{}' is not installed", p.id));
@@ -160,7 +167,8 @@ impl AsrHub {
     }
 
     fn lid(&self) -> Result<Arc<SpokenLanguageIdentification>> {
-        if let Some(l) = self.lid.lock().unwrap().as_ref() {
+        let mut slot = self.lid.lock().unwrap();
+        if let Some(l) = slot.as_ref() {
             return Ok(l.clone());
         }
         let p = self.catalog.pack("lid").ok_or_else(|| anyhow!("no lid pack"))?;
@@ -174,7 +182,7 @@ impl AsrHub {
             ..Default::default()
         };
         let l = Arc::new(SpokenLanguageIdentification::create(&cfg).ok_or_else(|| anyhow!("failed to load language ID"))?);
-        *self.lid.lock().unwrap() = Some(l.clone());
+        *slot = Some(l.clone());
         Ok(l)
     }
 
@@ -301,20 +309,36 @@ pub struct SpeechChunk {
     pub samples: Vec<f32>,
 }
 
-/// Reads any PCM/float WAV and returns 16 kHz mono samples.
+/// Reads any PCM/float WAV and returns 16 kHz mono samples. Mixes and resamples
+/// block by block, so only the result is held in memory.
 pub fn read_wav_16k(path: &Path) -> Result<Vec<f32>> {
     let mut reader = hound::WavReader::open(path)?;
     let spec = reader.spec();
-    let raw: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-        (hound::SampleFormat::Float, _) => reader.samples::<f32>().filter_map(|s| s.ok()).collect(),
-        (hound::SampleFormat::Int, 16) => reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0).collect(),
+    let frames = reader.duration() as u64;
+    match (spec.sample_format, spec.bits_per_sample) {
+        (hound::SampleFormat::Float, _) => mono_16k(reader.samples::<f32>().filter_map(|s| s.ok()), spec, frames),
+        (hound::SampleFormat::Int, 16) => mono_16k(reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0), spec, frames),
         (hound::SampleFormat::Int, bits) => {
             let scale = (1i64 << (bits - 1)) as f32;
-            reader.samples::<i32>().filter_map(|s| s.ok()).map(|s| s as f32 / scale).collect()
+            mono_16k(reader.samples::<i32>().filter_map(|s| s.ok()).map(|s| s as f32 / scale), spec, frames)
         }
-    };
-    let mono = mra_core::audio_util::to_mono(&raw, spec.channels as usize);
-    Ok(mra_core::audio_util::Resampler::new(spec.sample_rate, SAMPLE_RATE as u32).process(&mono))
+    }
+}
+
+fn mono_16k(mut samples: impl Iterator<Item = f32>, spec: hound::WavSpec, frames: u64) -> Result<Vec<f32>> {
+    const BLOCK_FRAMES: usize = 16_384;
+    let channels = spec.channels.max(1) as usize;
+    let mut resampler = mra_core::audio_util::Resampler::new(spec.sample_rate, SAMPLE_RATE as u32);
+    let mut out = Vec::with_capacity((frames * SAMPLE_RATE as u64 / spec.sample_rate.max(1) as u64) as usize + 1);
+    let mut block = Vec::with_capacity(BLOCK_FRAMES * channels);
+    loop {
+        block.clear();
+        block.extend(samples.by_ref().take(BLOCK_FRAMES * channels));
+        if block.is_empty() {
+            return Ok(out);
+        }
+        out.extend(resampler.process(&mra_core::audio_util::to_mono(&block, channels)));
+    }
 }
 
 /// Cuts 16 kHz mono audio into speech chunks with pre-roll (offline use:
@@ -350,6 +374,24 @@ pub fn vad_segments(hub: &AsrHub, samples: &[f32]) -> Result<Vec<SpeechChunk>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wav_read_in_blocks_matches_one_pass() {
+        // 48 kHz stereo, longer than two blocks and not a whole number of them.
+        let spec = hound::WavSpec { channels: 2, sample_rate: 48_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let path = std::env::temp_dir().join(format!("mra-wav-{}.wav", std::process::id()));
+        let raw: Vec<i16> = (0..2 * 40_001).map(|i| ((i as f32 * 0.013).sin() * 12_000.0) as i16).collect();
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        raw.iter().for_each(|s| w.write_sample(*s).unwrap());
+        w.finalize().unwrap();
+        let got = read_wav_16k(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let all: Vec<f32> = raw.iter().map(|s| *s as f32 / 32768.0).collect();
+        let want = mra_core::audio_util::Resampler::new(48_000, 16_000).process(&mra_core::audio_util::to_mono(&all, 2));
+        assert_eq!(got.len(), want.len());
+        assert!(got.iter().zip(&want).all(|(a, b)| (a - b).abs() < 1e-4));
+    }
+
     #[test]
     fn spaces() {
         assert_eq!(tidy_spaces("うち の 中学 は、50 円 の パン"), "うちの中学は、50 円のパン");
