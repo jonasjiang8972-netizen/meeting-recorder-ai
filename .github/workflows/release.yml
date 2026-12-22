@@ -112,6 +112,8 @@ jobs:
           args: --target ${{ matrix.target }}
           # latest-k<gen>.json is written once, after all builds, by the publish job.
           includeUpdaterJson: false
+          # hdiutil on macOS runners sometimes fails with "Resource busy".
+          retryAttempts: 1
 
   publish:
     needs: [prepare, build]

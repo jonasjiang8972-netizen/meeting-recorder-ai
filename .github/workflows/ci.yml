@@ -56,8 +56,12 @@ jobs:
         with: { node-version: 22, cache: pnpm, cache-dependency-path: pnpm-lock.yaml }
       - run: pnpm install --frozen-lockfile
       # CI has no updater signing key; release.yml builds the signed updater bundles.
-      - run: pnpm tauri build --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
-        shell: bash
+      # hdiutil on macOS runners sometimes cannot eject the image it just made
+      # ("Resource busy"); only that error is retried, once.
+      - shell: bash
+        run: |
+          build() { pnpm tauri build --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":false}}' 2>&1 | tee build.log; }
+          build || { grep -q "hdiutil: couldn't eject" build.log && sleep 15 && build; }
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}
