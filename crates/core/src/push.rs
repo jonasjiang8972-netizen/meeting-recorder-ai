@@ -266,15 +266,22 @@ where
 }
 
 /// Sends the parts not yet delivered, updating `m.sent`. Returns the attempts
-/// made and the error that stopped it, if any.
-pub async fn send(channel: Channel, hook: &Webhook, m: &mut Message) -> (u32, Result<()>) {
+/// made and the error that stopped it, if any. `on_part` runs after each
+/// delivered part, to save how far it got.
+pub async fn send(channel: Channel, hook: &Webhook, m: &mut Message, on_part: &mut (dyn FnMut(&Message) + Send)) -> (u32, Result<()>) {
     if let Err(e) = check_url(channel, &hook.url) {
         return (0, Err(e));
     }
-    send_parts(channel, hook, m, Duration::from_secs(2)).await
+    send_parts(channel, hook, m, Duration::from_secs(2), on_part).await
 }
 
-async fn send_parts(channel: Channel, hook: &Webhook, m: &mut Message, base: Duration) -> (u32, Result<()>) {
+async fn send_parts(
+    channel: Channel,
+    hook: &Webhook,
+    m: &mut Message,
+    base: Duration,
+    on_part: &mut (dyn FnMut(&Message) + Send),
+) -> (u32, Result<()>) {
     // No redirects: the text goes to the checked host or nowhere.
     let http = match reqwest::Client::builder().timeout(Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).build() {
         Ok(c) => c,
@@ -290,6 +297,7 @@ async fn send_parts(channel: Channel, hook: &Webhook, m: &mut Message, base: Dur
             return (attempts, Err(anyhow!("{e}")));
         }
         m.sent += 1;
+        on_part(m);
     }
     (attempts, Ok(()))
 }
@@ -315,6 +323,12 @@ pub fn log_start(db: &Db, meeting_id: &str, channel: Channel, m: &Message) -> Re
         params![meeting_id, channel.as_str(), serde_json::to_string(m)?, chrono::Utc::now().timestamp_millis()],
     )?;
     Ok(db.conn.last_insert_rowid())
+}
+
+/// Saves the delivered parts, so a push cut off by a quit resumes after them.
+pub fn log_progress(db: &Db, id: i64, m: &Message) -> Result<()> {
+    db.conn.execute("UPDATE push_log SET payload=?2 WHERE id=?1", params![id, serde_json::to_string(m)?])?;
+    Ok(())
 }
 
 pub fn log_finish(db: &Db, id: i64, attempts: u32, m: &Message, error: Option<&str>) -> Result<()> {
@@ -473,13 +487,15 @@ mod tests {
         let (url, got) = serve(vec![(200, r#"{"code":11232,"msg":"too many"}"#), (200, r#"{"code":0}"#), (200, r#"{"code":19021,"msg":"sign match fail"}"#)]);
         let hook = Webhook { url, secret: String::new() };
         let ms = Duration::from_millis(1);
-        let (n, r) = send_parts(Channel::Feishu, &hook, &mut m, ms).await;
+        let mut saved = Vec::new();
+        let (n, r) = send_parts(Channel::Feishu, &hook, &mut m, ms, &mut |m| saved.push(m.sent)).await;
+        assert_eq!(saved, [1]);
         assert_eq!((n, m.sent), (3, 1));
         assert!(r.unwrap_err().to_string().contains("sign match fail"));
         assert!(got.lock().unwrap()[2].contains("(2/2)"));
         // Sending again starts at part 2.
         let (url, got) = serve(vec![(200, r#"{"code":0}"#)]);
-        let (n, r) = send_parts(Channel::Feishu, &Webhook { url, secret: String::new() }, &mut m, ms).await;
+        let (n, r) = send_parts(Channel::Feishu, &Webhook { url, secret: String::new() }, &mut m, ms, &mut |_| {}).await;
         assert!(r.is_ok() && (n, m.sent) == (1, 2) && got.lock().unwrap()[0].contains('二'));
     }
 
@@ -487,10 +503,10 @@ mod tests {
     async fn gives_up_after_three_retries_without_leaking_the_address() {
         let mut m = Message { title: "t".into(), parts: vec!["x".into()], sent: 0 };
         let hook = Webhook { url: "http://127.0.0.1:9/secret-token".into(), secret: String::new() };
-        let (n, r) = send_parts(Channel::Slack, &hook, &mut m, Duration::from_millis(1)).await;
+        let (n, r) = send_parts(Channel::Slack, &hook, &mut m, Duration::from_millis(1), &mut |_| {}).await;
         assert_eq!((n, m.sent), (4, 0));
         assert!(!r.unwrap_err().to_string().contains("secret-token"));
-        let (n, r) = send(Channel::Slack, &hook, &mut m).await;
+        let (n, r) = send(Channel::Slack, &hook, &mut m, &mut |_| {}).await;
         assert!(n == 0 && r.is_err());
     }
 
@@ -504,7 +520,10 @@ mod tests {
         log_finish(&d, id, 4, &m, Some("network")).unwrap();
         assert_eq!(log_retake(&d, id).unwrap().unwrap(), (mt.id.clone(), Channel::Slack, m.clone()));
         assert!(log_retake(&d, id).unwrap().is_none());
+        // Quit after one delivered part: it is not sent again.
+        log_progress(&d, id, &Message { sent: 1, ..m.clone() }).unwrap();
         assert_eq!(log_recover(&d).unwrap(), 1);
+        assert_eq!(log_retake(&d, id).unwrap().unwrap().2.sent, 1);
         log_finish(&d, id, 1, &m, None).unwrap();
         let l = log_of(&d, &mt.id).unwrap();
         assert_eq!((l[0].status.as_str(), l[0].attempts), ("sent", 5));

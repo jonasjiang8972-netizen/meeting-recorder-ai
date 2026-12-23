@@ -15,7 +15,9 @@ const windows = target.includes("windows");
 if (windows) {
   // Static C runtime: users may not have the Visual C++ runtime installed.
   env.RUSTFLAGS = "-C target-feature=+crt-static";
+  // CMake takes the runtime from its own setting, not from the /MT flag LLAMA_STATIC_CRT adds.
   env.LLAMA_STATIC_CRT = "1";
+  env.CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded";
 }
 if (target.includes("apple")) env.MACOSX_DEPLOYMENT_TARGET = "14.2";
 execFileSync("cargo", ["build", "--release", "-p", "mra-local-llm", "--bin", "mra-local-llm", "--target", target], { cwd: root, env, stdio: "inherit" });

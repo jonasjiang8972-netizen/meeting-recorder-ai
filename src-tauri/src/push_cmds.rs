@@ -186,7 +186,14 @@ pub fn push_history(state: State<AppState>, id: String) -> CmdResult<Vec<push::L
 
 async fn deliver(state: &AppState, id: &str, c: Channel, mut m: Message, log: i64) -> CmdResult<()> {
     let (n, r) = match prepare(state, id, c, &m) {
-        Ok(Ready::Hook(h)) => push::send(c, &h, &mut m).await,
+        Ok(Ready::Hook(h)) => {
+            let mut save = |m: &Message| {
+                if let Err(e) = push::log_progress(&state.db.lock().unwrap(), log, m) {
+                    tracing::warn!("push progress: {e:#}");
+                }
+            };
+            push::send(c, &h, &mut m, &mut save).await
+        }
         Ok(Ready::Mail(transport, mail)) => {
             let send = || async {
                 transport.send((*mail).clone()).await.map(|_| ()).map_err(|e| {

@@ -254,6 +254,10 @@ pub fn run(
         bail!("cancelled");
     }
     m.summary = summary(model, &points, &m, lang);
+    // `summary` falls back on any error, a cancelled answer included.
+    if cancelled() {
+        bail!("cancelled");
+    }
     progress(total, total);
     Ok(m)
 }
