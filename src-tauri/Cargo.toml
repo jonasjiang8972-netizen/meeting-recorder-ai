@@ -44,6 +44,10 @@ rusqlite.workspace = true
 zip = { version = "8", default-features = false, features = ["deflate"] }
 sysinfo = { version = "0.35", default-features = false, features = ["system"] }
 
+[dev-dependencies]
+# Mock app for the command tests (src/hang_tests.rs).
+tauri = { version = "2", features = ["test"] }
+
 [features]
 # Tauri custom protocol for production builds.
 custom-protocol = ["tauri/custom-protocol"]

@@ -12,6 +12,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 pub struct AppState {
+    /// Not re-entrant: never call `setting`, `ui_lang`, `summary_model`,
+    /// `has_llm` or any other method that locks `db` while holding this guard.
+    /// Read those values first, and keep the guard short (no file I/O).
     pub db: Arc<Mutex<Db>>,
     pub data_dir: PathBuf,
     pub meetings_dir: PathBuf,

@@ -9,10 +9,12 @@
 //! Every source delivers mono f32 frames plus the native sample rate to a sink.
 //! cpal streams are not `Send` on every platform, so each one lives on its own
 //! thread, which also watches for default-device changes and rebuilds the
-//! stream (F-03: recover within 3 s).
+//! stream (F-03: recover within 3 s). The macOS tap does the same (`rebind.rs`).
 
 #[cfg(target_os = "macos")]
 mod macos_tap;
+#[cfg(any(target_os = "macos", test))]
+mod rebind;
 
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -38,17 +40,11 @@ pub type EventFn = Arc<dyn Fn(CaptureEvent) + Send + Sync>;
 pub struct CaptureHandle {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    #[cfg(target_os = "macos")]
-    tap: Option<macos_tap::Tap>,
 }
 
 impl CaptureHandle {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        #[cfg(target_os = "macos")]
-        if let Some(mut t) = self.tap.take() {
-            t.stop();
-        }
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -176,12 +172,7 @@ fn spawn_cpal(track: &'static str, dir: Direction, sink: Sink, events: EventFn) 
         drop(current);
     })?;
     ready_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow!("{track} device timed out"))??;
-    Ok(CaptureHandle {
-        stop,
-        thread: Some(thread),
-        #[cfg(target_os = "macos")]
-        tap: None,
-    })
+    Ok(CaptureHandle { stop, thread: Some(thread) })
 }
 
 pub fn start_mic(sink: Sink, events: EventFn) -> Result<CaptureHandle> {
@@ -195,9 +186,18 @@ pub fn start_system(sink: Sink, events: EventFn) -> Result<CaptureHandle> {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = events;
-        let tap = macos_tap::Tap::start(sink)?;
-        Ok(CaptureHandle { stop: Arc::new(AtomicBool::new(false)), thread: None, tap: Some(tap) })
+        let sink = Arc::new(std::sync::Mutex::new(sink));
+        // Started here, not on the thread: the first start may wait for the
+        // person to answer the permission prompt.
+        let tap = macos_tap::Tap::start(sink.clone())?;
+        let bound = macos_tap::output();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = stop.clone();
+        let thread = std::thread::Builder::new().name("capture-system".into()).spawn(move || {
+            let start = || macos_tap::Tap::start(sink.clone());
+            rebind::follow("system", &stop2, Duration::from_millis(500), tap, bound, macos_tap::output, start, &events);
+        })?;
+        Ok(CaptureHandle { stop, thread: Some(thread) })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {

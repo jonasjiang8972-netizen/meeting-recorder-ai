@@ -57,7 +57,8 @@ fn est_json(state: &AppState, e: &ai::Estimate, samples: Option<usize>) -> anyho
 }
 
 fn calibration(state: &AppState) -> anyhow::Result<ai::Calibration> {
-    ai::calibration(&state.db.lock().unwrap(), &state.summary_model())
+    let model = state.summary_model();
+    ai::calibration(&state.db.lock().unwrap(), &model)
 }
 
 /// A reply the UI must act on before the run starts (confirm cost, overwrite edits).
@@ -90,7 +91,7 @@ fn domain_of(state: &AppState, id: &str) -> Option<String> {
 
 // ---------------------------------------------------------------- meeting AI (PRD 5.9 / 5.10)
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_get(state: State<AppState>, id: String) -> CmdResult<Value> {
     let ui = state.ui_lang();
     let (m, sections, templates, usage, segs, qa) = {
@@ -183,12 +184,12 @@ fn plan(state: &AppState, id: &str, r: &RunReq) -> CmdResult<Plan> {
     Ok(Plan { template: t, sections, est, calls: e.calls })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_estimate(state: State<AppState>, id: String, req: RunReq) -> CmdResult<Value> {
     Ok(plan(&state, &id, &req)?.est)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_run(app: AppHandle, state: State<AppState>, id: String, req: RunReq) -> CmdResult<Value> {
     cloud_ok(&state, &id, "AI processing")?;
     if state.is_busy(&id) {
@@ -204,10 +205,15 @@ pub fn ai_run(app: AppHandle, state: State<AppState>, id: String, req: RunReq) -
     if p.est["needs_confirm"].as_bool() == Some(true) && !req.confirm {
         return Ok(need("confirm", "the estimated cost is above the confirmation amount", p.est.clone()));
     }
-    state.ai_running.lock().unwrap().insert(
-        id.clone(),
-        Progress { what: p.sections.clone(), running: true, total: p.calls, ..Default::default() },
-    );
+    {
+        // Checked again under the lock: commands run in parallel, and a double
+        // click must not start (and bill) two runs.
+        let mut t = state.ai_running.lock().unwrap();
+        if t.get(&id).is_some_and(|x| x.running) {
+            return Err("the meeting is being processed".into());
+        }
+        t.insert(id.clone(), Progress { what: p.sections.clone(), running: true, total: p.calls, ..Default::default() });
+    }
     {
         // Remember the meeting type for the next automatic run.
         let db = state.db.lock().unwrap();
@@ -293,7 +299,7 @@ pub fn ai_put_actions(state: State<AppState>, id: String, items: Vec<ActionItem>
 }
 
 /// Action items as CSV (task tools) or a Markdown checklist.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_actions_text(state: State<AppState>, id: String, format: String) -> CmdResult<String> {
     let r = ai::stored_result(&state.db.lock().unwrap(), &id).map_err(err)?;
     Ok(if format == "csv" { ai::actions_csv(&r.action_items) } else { ai::actions_markdown(&r.action_items) })
@@ -310,20 +316,20 @@ pub fn ai_markdown(db: &mra_core::db::Db, id: &str) -> anyhow::Result<Option<Str
     Ok(Some(ai::result_markdown(&r, email.as_ref())))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_result_markdown(state: State<AppState>, id: String) -> CmdResult<Option<String>> {
     ai_markdown(&state.db.lock().unwrap(), &id).map_err(err)
 }
 
 // ---------------------------------------------------------------- templates
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_templates(state: State<AppState>) -> CmdResult<Value> {
     let db = state.db.lock().unwrap();
     Ok(json!({"templates": ai::all_templates(&db).map_err(err)?, "sections": ai::SECTIONS, "max_instructions": ai::MAX_INSTRUCTIONS}))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_save_template(state: State<AppState>, mut template: Template) -> CmdResult<Template> {
     let db = state.db.lock().unwrap();
     if template.id.is_empty() {
@@ -336,7 +342,7 @@ pub fn ai_save_template(state: State<AppState>, mut template: Template) -> CmdRe
     Ok(t)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_delete_template(state: State<AppState>, id: String) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     ai::delete_template(&db, &id).map_err(err)?;
@@ -361,7 +367,7 @@ fn tz_min() -> i64 {
     chrono::Local::now().offset().local_minus_utc() as i64 / 60
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn usage_overview(state: State<AppState>, from: Option<i64>, to: Option<i64>) -> CmdResult<Value> {
     let (day, month, d30) = local_starts();
     let tz = tz_min();
@@ -391,7 +397,7 @@ pub fn usage_overview(state: State<AppState>, from: Option<i64>, to: Option<i64>
 }
 
 /// Writes the usage ledger as CSV (opens in Excel: BOM + CRLF).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn usage_csv(state: State<AppState>, path: String, from: Option<i64>, to: Option<i64>) -> CmdResult<()> {
     let rows = ai::usage_rows(&state.db.lock().unwrap(), from.unwrap_or(0), to.unwrap_or(i64::MAX)).map_err(err)?;
     let qt = |s: &str| format!("\"{}\"", s.replace('"', "\"\""));
@@ -417,18 +423,20 @@ pub fn usage_csv(state: State<AppState>, path: String, from: Option<i64>, to: Op
     std::fs::write(path, out).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_prices(state: State<AppState>) -> CmdResult<Value> {
     let presets: BTreeMap<String, (f64, f64)> = state.price_presets().into_iter().collect();
     let confirm: BTreeMap<String, f64> = ai::CURRENCIES.iter().map(|c| (c.to_string(), confirm_over(&state, c))).collect();
+    let auto = auto_enabled(&state);
+    let model = state.summary_model();
     let db = state.db.lock().unwrap();
     Ok(json!({
         "prices": ai::prices(&db).map_err(err)?,
         "presets": presets.into_iter().map(|(m, (i, o))| json!({"model": m, "input": i, "output": o, "currency": "USD"})).collect::<Vec<_>>(),
         "currencies": ai::CURRENCIES,
         "confirm_over": confirm,
-        "auto": state.setting(KEY_AUTO).as_deref() != Some("0"),
-        "model": state.summary_model(),
+        "auto": auto,
+        "model": model,
     }))
 }
 
@@ -470,13 +478,13 @@ pub async fn qa_ask(state: State<'_, AppState>, id: String, question: String, co
     Ok(json!({"ok": true, "id": qid, "question": q, "answer": a, "model": model}))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn qa_delete(state: State<AppState>, id: String, qa_id: Option<i64>) -> CmdResult<()> {
     ins::delete_qa(&state.db.lock().unwrap(), &id, qa_id).map_err(err)
 }
 
 /// Adds a keyword from the AI result to the meeting's glossary (B3).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn glossary_add_from_meeting(state: State<AppState>, id: String, term: String) -> CmdResult<()> {
     let term = term.trim().chars().take(100).collect::<String>();
     if term.is_empty() {
@@ -552,7 +560,7 @@ fn inputs(state: &AppState, m: &Members) -> anyhow::Result<Vec<CrossInput>> {
     Ok(v)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cross_get(state: State<AppState>, tag: String, ids: Vec<String>) -> CmdResult<Value> {
     let tags: Vec<String> = store::all_tags(&state.db.lock().unwrap()).map_err(err)?.into_iter().map(|t| t.0).collect();
     if tag.trim().is_empty() && ids.is_empty() {
@@ -580,7 +588,7 @@ pub fn cross_get(state: State<AppState>, tag: String, ids: Vec<String>) -> CmdRe
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn cross_run(app: AppHandle, state: State<AppState>, tag: String, ids: Vec<String>, confirm: bool) -> CmdResult<Value> {
     let m = members(&state, &tag, &ids)?;
     let inp = inputs(&state, &m).map_err(err)?;
@@ -641,20 +649,23 @@ pub fn cross_run(app: AppHandle, state: State<AppState>, tag: String, ids: Vec<S
 
 // ---------------------------------------------------------------- translation (PRD 5.8 T1–T5)
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn translation_overview(state: State<AppState>, id: String) -> CmdResult<Value> {
-    let db = state.db.lock().unwrap();
-    let m = db.get_meeting(&id).map_err(err)?.ok_or("meeting not found")?;
+    let has_key = state.has_llm();
+    let (m, languages) = {
+        let db = state.db.lock().unwrap();
+        (db.get_meeting(&id).map_err(err)?.ok_or("meeting not found")?, store::translation_summary(&db, &id).map_err(err)?)
+    };
     Ok(json!({
-        "languages": store::translation_summary(&db, &id).map_err(err)?,
+        "languages": languages,
         "progress": state.translating.lock().unwrap().get(&id).cloned(),
         "targets": tr::TARGETS.iter().map(|t| json!({"code": t.0, "name": t.2})).collect::<Vec<_>>(),
         "local_only": m.cloud_policy == CloudPolicy::LocalOnly,
-        "has_key": state.has_llm(),
+        "has_key": has_key,
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn translation_get(state: State<AppState>, id: String, lang: String) -> CmdResult<Value> {
     let t = store::translation(&state.db.lock().unwrap(), &id, &lang).map_err(err)?;
     let lines: serde_json::Map<String, Value> =
@@ -662,7 +673,7 @@ pub fn translation_get(state: State<AppState>, id: String, lang: String) -> CmdR
     Ok(json!({"lang": lang, "lines": lines, "minutes": t.minutes.as_ref().map(|m| &m.0), "minutes_stale": t.minutes.map(|m| m.1)}))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn translation_start(app: AppHandle, state: State<AppState>, id: String, lang: String) -> CmdResult<()> {
     if tr::target_name(&lang).is_none() {
         return Err("unsupported language".into());
@@ -711,7 +722,7 @@ pub fn translation_start(app: AppHandle, state: State<AppState>, id: String, lan
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn translation_delete(state: State<AppState>, id: String, lang: String) -> CmdResult<()> {
     if state.translating.lock().unwrap().get(&id).is_some_and(|p| p.running) {
         return Err("a translation of this meeting is running".into());
@@ -722,12 +733,13 @@ pub fn translation_delete(state: State<AppState>, id: String, lang: String) -> C
 }
 
 /// Exports the transcript with a translation: "only" the translation or "both" (T4).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_translation(state: State<AppState>, id: String, lang: String, mode: String, path: String) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    let segs = db.segments(&id).map_err(err)?;
-    let (lines, _) = store::translation_for_export(&db, &id, &lang).map_err(err)?;
     let ui = tr::export_lang(&lang, state.ui_lang());
+    let (segs, lines) = {
+        let db = state.db.lock().unwrap();
+        (db.segments(&id).map_err(err)?, store::translation_for_export(&db, &id, &lang).map_err(err)?.0)
+    };
     let mut out = String::new();
     for s in &segs {
         let who = s.speaker_id.clone().unwrap_or_else(|| s.track_kind.label(ui).to_string());
@@ -747,13 +759,13 @@ pub fn export_translation(state: State<AppState>, id: String, lang: String, mode
 
 // ---------------------------------------------------------------- live captions (T6)
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn captions_get(state: State<AppState>, id: String) -> CmdResult<Value> {
     let (lang, caps) = store::captions(&state.db.lock().unwrap().conn, &id).map_err(err)?;
     Ok(json!({"lang": lang, "captions": caps}))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn captions_export(state: State<AppState>, id: String, path: String) -> CmdResult<()> {
     let (_, caps) = store::captions(&state.db.lock().unwrap().conn, &id).map_err(err)?;
     std::fs::write(path, store::captions_txt(&caps)).map_err(err)
@@ -761,7 +773,7 @@ pub fn captions_export(state: State<AppState>, id: String, path: String) -> CmdR
 
 // ---------------------------------------------------------------- speakers (D1)
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn speakers_get(state: State<AppState>, id: String) -> CmdResult<Vec<store::Speaker>> {
     store::speakers(&state.db.lock().unwrap(), &id).map_err(err)
 }
@@ -787,7 +799,7 @@ pub fn speaker_set_gender(state: State<AppState>, id: String, name: String, gend
 
 // ---------------------------------------------------------------- tags and storage (D6)
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tags_all(state: State<AppState>) -> CmdResult<Vec<(String, usize)>> {
     store::all_tags(&state.db.lock().unwrap()).map_err(err)
 }
@@ -798,7 +810,7 @@ pub fn tags_set(state: State<AppState>, id: String, tags: Vec<String>) -> CmdRes
 }
 
 /// Tags of many meetings at once (meeting list).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tags_of_many(state: State<AppState>, ids: Vec<String>) -> BTreeMap<String, Vec<String>> {
     let db = state.db.lock().unwrap();
     ids.into_iter().map(|id| (store::tags_of(&db, &id), id)).map(|(t, id)| (id, t)).collect()
@@ -809,17 +821,18 @@ fn storage_of(state: &AppState, id: &str, ui: UiLang) -> anyhow::Result<Value> {
     let s = mra_core::storage::meeting_storage(&db, id, ui, false)?;
     let extra = store::translations_size(&db, id) + store::captions_size(&db.conn, id);
     let folder = db.get_meeting(id)?.map(|m| m.folder).unwrap_or_default();
+    drop(db);
     let files = mra_core::storage::dir_size(std::path::Path::new(&folder));
     Ok(json!({"detail": s, "translations": extra, "folder_bytes": files}))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn storage_meeting(state: State<AppState>, id: String) -> CmdResult<Value> {
     storage_of(&state, &id, state.ui_lang()).map_err(err)
 }
 
 /// Disk use of all meetings, the database and the models.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn storage_overview(state: State<AppState>) -> CmdResult<Value> {
     let ids: Vec<(String, String)> =
         state.db.lock().unwrap().list_meetings(10_000, 0).map_err(err)?.into_iter().map(|m| (m.id, m.folder)).collect();
@@ -840,7 +853,7 @@ pub fn storage_overview(state: State<AppState>) -> CmdResult<Value> {
 }
 
 /// Deletes a meeting's audio but keeps transcript, minutes and AI results.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_audio(state: State<AppState>, id: String) -> CmdResult<u64> {
     if state.recorder.lock().unwrap().as_ref().is_some_and(|r| r.meeting_id == id) {
         return Err("the meeting is being recorded".into());
@@ -856,37 +869,42 @@ pub fn delete_audio(state: State<AppState>, id: String) -> CmdResult<u64> {
 }
 
 /// Writes a ZIP with each meeting's transcript, minutes and AI result (D6).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_zip(state: State<AppState>, ids: Vec<String>, path: String, lang: Option<String>) -> CmdResult<usize> {
     use std::io::Write;
     let ui = state.ui_lang();
-    let db = state.db.lock().unwrap();
     let f = std::fs::File::create(&path).map_err(err)?;
     let mut z = zip::ZipWriter::new(f);
     let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     let mut names = std::collections::HashSet::new();
     let mut n = 0;
     for id in &ids {
-        let Some(m) = db.get_meeting(id).map_err(err)? else { continue };
+        let (m, segs, minutes, ai_md, translated) = {
+            let db = state.db.lock().unwrap();
+            let Some(m) = db.get_meeting(id).map_err(err)? else { continue };
+            let translated = match lang.as_deref().filter(|l| !l.is_empty()) {
+                Some(l) => Some((l, store::translation_for_export(&db, id, l).map_err(err)?.0)),
+                None => None,
+            };
+            (m, db.segments(id).map_err(err)?, db.latest_summary(id).map_err(err)?, ai_markdown(&db, id).map_err(err)?, translated)
+        };
         let mut base = mra_core::export::archive_name(&m);
         while !names.insert(base.clone()) {
             base.push('_');
         }
-        let segs = db.segments(id).map_err(err)?;
         z.start_file(format!("{base}/transcript.txt"), opt).map_err(err)?;
         z.write_all(mra_core::export::transcript_text(&segs, ui).as_bytes()).map_err(err)?;
-        if let Some((_, _, _, mins)) = db.latest_summary(id).map_err(err)? {
+        if let Some((_, _, _, mins)) = minutes {
             if let Ok(md) = mra_core::export::minutes_markdown(&m, &mins, ui) {
                 z.start_file(format!("{base}/minutes.md"), opt).map_err(err)?;
                 z.write_all(md.as_bytes()).map_err(err)?;
             }
         }
-        if let Some(md) = ai_markdown(&db, id).map_err(err)? {
+        if let Some(md) = ai_md {
             z.start_file(format!("{base}/ai.md"), opt).map_err(err)?;
             z.write_all(md.as_bytes()).map_err(err)?;
         }
-        if let Some(l) = lang.as_deref().filter(|l| !l.is_empty()) {
-            let (lines, _) = store::translation_for_export(&db, id, l).map_err(err)?;
+        if let Some((l, lines)) = translated {
             if !lines.is_empty() {
                 let mut s = String::new();
                 for seg in &segs {
@@ -907,7 +925,7 @@ pub fn export_zip(state: State<AppState>, ids: Vec<String>, path: String, lang: 
 
 // ---------------------------------------------------------------- speaker models (D1)
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn speakers_pack(state: State<AppState>) -> Value {
     json!({
         "installed": crate::speakers::installed(&state.data_dir.join("models")),
@@ -942,13 +960,13 @@ pub async fn speakers_pack_install(app: AppHandle, state: State<'_, AppState>) -
     res.map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn speakers_pack_remove(state: State<AppState>) -> CmdResult<()> {
     crate::speakers::remove(&state.data_dir.join("models")).map_err(err)
 }
 
 /// Writes text the UI built (CSV, Markdown) to a path the person picked in a save dialog.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_text(path: String, text: String) -> CmdResult<()> {
     std::fs::write(path, text).map_err(err)
 }

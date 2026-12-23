@@ -82,13 +82,25 @@ pub fn extract_tar_bz2(archive: &Path, into: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Downloads a catalog file; the mirror may lack files or lag behind, so it
+/// falls back to the primary source.
+async fn fetch(catalog: &Catalog, file: &str, dest: &Path, sha256: &str, pack: &str, cn_mirror: bool, progress: &ProgressFn) -> Result<()> {
+    match download(&catalog.url(file, cn_mirror), dest, sha256, pack, progress).await {
+        Err(e) if cn_mirror => {
+            tracing::warn!("mirror download of {file} failed, using the primary source: {e:#}");
+            download(&catalog.url(file, false), dest, sha256, pack, progress).await.map_err(|e2| anyhow!("{e}; {e2}"))
+        }
+        r => r,
+    }
+}
+
 pub async fn install_pack(catalog: &Catalog, models_dir: &Path, pack_id: &str, cn_mirror: bool, progress: ProgressFn) -> Result<()> {
     std::fs::create_dir_all(models_dir)?;
     // Common files (VAD) first.
     for c in &catalog.common {
         let dest = models_dir.join(&c.file);
         if !dest.exists() {
-            download(&catalog.url(&c.file, cn_mirror), &dest, &c.sha256, pack_id, &progress).await?;
+            fetch(catalog, &c.file, &dest, &c.sha256, pack_id, cn_mirror, &progress).await?;
         }
     }
     for id in catalog.with_dependencies(pack_id) {
@@ -98,15 +110,7 @@ pub async fn install_pack(catalog: &Catalog, models_dir: &Path, pack_id: &str, c
             continue;
         }
         let archive = models_dir.join(&p.archive);
-        let res = download(&catalog.url(&p.archive, cn_mirror), &archive, &p.sha256, &id, &progress).await;
-        if let Err(e) = res {
-            if cn_mirror {
-                // Mirror may lag behind; fall back to the primary source.
-                download(&catalog.url(&p.archive, false), &archive, &p.sha256, &id, &progress).await.map_err(|e2| anyhow!("{e}; {e2}"))?;
-            } else {
-                return Err(e);
-            }
-        }
+        fetch(catalog, &p.archive, &archive, &p.sha256, &id, cn_mirror, &progress).await?;
         progress(DownloadProgress { pack: id.clone(), file: p.archive.clone(), done: 0, total: 0, stage: "extracting", message: None });
         let (a, m) = (archive.clone(), models_dir.to_path_buf());
         tokio::task::spawn_blocking(move || extract_tar_bz2(&a, &m)).await??;
@@ -126,4 +130,37 @@ pub fn remove_pack(catalog: &Catalog, models_dir: &Path, pack_id: &str) -> Resul
         std::fs::remove_dir_all(dir)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+
+    /// Answers each connection with the same response.
+    fn serve(status: &'static str, body: &'static [u8]) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let mut s = s.unwrap();
+                let _ = s.read(&mut [0u8; 4096]);
+                let _ = write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = s.write_all(body);
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn missing_on_mirror_falls_back_to_primary() {
+        let mut c = mra_core::langpack::catalog();
+        c.mirror_cn = serve("404 Not Found", b"");
+        c.base_url = serve("200 OK", b"model");
+        let dest = std::env::temp_dir().join(format!("mra-vad-{}.onnx", uuid::Uuid::new_v4()));
+        let progress: ProgressFn = std::sync::Arc::new(|_| {});
+        fetch(&c, "silero_vad.onnx", &dest, "", "core", true, &progress).await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"model");
+        std::fs::remove_file(&dest).unwrap();
+    }
 }

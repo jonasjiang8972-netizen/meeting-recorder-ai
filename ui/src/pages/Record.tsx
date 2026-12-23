@@ -118,7 +118,11 @@ export default function RecordPage({
     };
   }, [recording, title, domain, template, policy, locked]);
 
-  useEffect(() => bottom.current?.scrollIntoView({ block: "end" }), [lines.length]);
+  // Braces matter: newer Chromium returns a Promise from scrollIntoView, and
+  // React would call a returned value as the cleanup function and crash.
+  useEffect(() => {
+    bottom.current?.scrollIntoView({ block: "end" });
+  }, [lines.length]);
 
   const addWarning = (w: string) => setWarnings((ws) => (ws.includes(w) ? ws : [...ws, w]));
 
