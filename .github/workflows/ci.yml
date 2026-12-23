@@ -59,7 +59,8 @@ jobs:
       - name: The local model program starts and reports errors
         shell: bash
         run: |
-          out=$(echo '{"ui":"zh","segments":[]}' | src-tauri/binaries/mra-local-llm-${{ matrix.target }}* missing.gguf 2 || true)
+          # The program quits when stdin closes, so keep it open for a moment.
+          out=$( (echo '{"ui":"zh","segments":[]}'; sleep 5) | src-tauri/binaries/mra-local-llm-${{ matrix.target }}* missing.gguf 2 || true)
           echo "$out"
           case "$out" in *'"error":"local model file missing"'*) ;; *) exit 1;; esac
       # CI has no updater signing key; release.yml builds the signed updater bundles.
