@@ -102,3 +102,16 @@ button.link:disabled { color: var(--muted); cursor: default; }
 button.on { background: var(--accent-weak); color: var(--accent); }
 h2 { margin: 0 0 4px; font-size: 18px; }
 h4 { margin: 8px 0 4px; font-size: 13px; }
+
+/* Floating caption window (index.html#overlay); the window itself is transparent. */
+html.overlay-window, html.overlay-window body { background: transparent; overflow: hidden; }
+.overlay { height: 100vh; box-sizing: border-box; border-radius: 12px; padding: 10px 16px; color: #fff; display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden; cursor: move; user-select: none; }
+.overlay-lines { display: flex; flex-direction: column; gap: 4px; line-height: 1.35; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9); }
+.overlay-lines > div:not(:last-child) { opacity: 0.65; }
+.overlay-tl { color: #ffd97a; font-size: 0.85em; }
+.overlay-wait { opacity: 0.6; }
+.overlay-bar { position: absolute; top: 6px; right: 8px; display: flex; gap: 10px; align-items: center; font-size: 12px; opacity: 0; transition: opacity 0.15s; background: rgba(0, 0, 0, 0.6); border-radius: 8px; padding: 2px 8px; cursor: default; }
+.overlay:hover .overlay-bar, .overlay-bar:focus-within { opacity: 1; }
+.overlay-bar label { display: flex; gap: 4px; align-items: center; }
+.overlay-bar input { width: 70px; padding: 0; }
+.overlay-bar button { border: none; background: transparent; color: #fff; font-size: 16px; padding: 0 4px; }

@@ -371,9 +371,109 @@ pub fn vad_segments(hub: &AsrHub, samples: &[f32]) -> Result<Vec<SpeechChunk>> {
     Ok(out)
 }
 
+/// Like `vad_segments`, but reads a WAV file from `from_ms` on and hands over
+/// each speech chunk as it is cut, so memory does not grow with the length.
+/// `on` gets the chunk (times relative to the file start) and the share of the
+/// file read so far; returning false stops early.
+pub fn vad_file(hub: &AsrHub, path: &Path, from_ms: i64, on: &mut dyn FnMut(SpeechChunk, f32) -> bool) -> Result<()> {
+    let sr = SAMPLE_RATE as i64;
+    let from = from_ms.max(0) * sr / 1000;
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    if (spec.channels, spec.sample_rate, spec.bits_per_sample) != (1, SAMPLE_RATE as u32, 16) {
+        // Not one of our own tracks: convert in memory first.
+        let all = read_wav_16k(path)?;
+        let skip = (from as usize).min(all.len());
+        for mut c in vad_segments(hub, &all[skip..])? {
+            c.start_ms += from_ms.max(0);
+            c.end_ms += from_ms.max(0);
+            let done = c.end_ms as f32 * SAMPLE_RATE as f32 / 1000.0 / all.len() as f32;
+            if !on(c, done.min(1.0)) {
+                break;
+            }
+        }
+        return Ok(());
+    }
+    let total = reader.duration() as i64;
+    reader.seek(from.min(total) as u32)?;
+    let vad = hub.new_vad()?;
+    let mut tail = Tail::default();
+    let mut samples = reader.samples::<i16>().filter_map(|s| s.ok()).map(|s| s as f32 / 32768.0);
+    let mut window = Vec::with_capacity(512);
+    let mut fed = 0i64;
+    loop {
+        window.clear();
+        window.extend(samples.by_ref().take(512));
+        let end = window.len() < 512;
+        if end {
+            vad.flush();
+        } else {
+            vad.accept_waveform(&window);
+            tail.push(&window);
+            fed += 512;
+        }
+        while !vad.is_empty() {
+            if let Some(seg) = vad.front() {
+                let start = (seg.start() as i64).max(0);
+                let mut s = tail.before(start);
+                let first = from + start - s.len() as i64;
+                s.extend_from_slice(seg.samples());
+                let c = SpeechChunk { start_ms: first * 1000 / sr, end_ms: (first + s.len() as i64) * 1000 / sr, samples: s };
+                if !on(c, ((from + fed) as f32 / total.max(1) as f32).min(1.0)) {
+                    return Ok(());
+                }
+            }
+            vad.pop();
+        }
+        if end {
+            return Ok(());
+        }
+    }
+}
+
+/// The last minute of audio, for the pre-roll of a chunk (chunks are cut after
+/// at most about 20 s).
+#[derive(Default)]
+struct Tail {
+    buf: std::collections::VecDeque<f32>,
+    /// Position of `buf[0]` in the stream.
+    start: i64,
+}
+
+impl Tail {
+    fn push(&mut self, s: &[f32]) {
+        self.buf.extend(s);
+        while self.buf.len() > 60 * SAMPLE_RATE as usize {
+            self.buf.pop_front();
+            self.start += 1;
+        }
+    }
+
+    /// Up to PRE_ROLL samples before stream position `at`.
+    fn before(&self, at: i64) -> Vec<f32> {
+        let end = (at - self.start).clamp(0, self.buf.len() as i64) as usize;
+        self.buf.range(end.saturating_sub(PRE_ROLL)..end).copied().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pre_roll_comes_from_the_right_place() {
+        let mut t = Tail::default();
+        let len = 61 * SAMPLE_RATE as usize / 512 * 512;
+        let all: Vec<f32> = (0..len).map(|i| i as f32).collect();
+        all.chunks(512).for_each(|c| t.push(c));
+        let at = len - 5_000;
+        assert_eq!(t.before(at as i64), &all[at - PRE_ROLL..at]);
+        // Older than the buffer: nothing rather than wrong audio.
+        assert!(t.before(10).is_empty());
+        let mut t = Tail::default();
+        t.push(&all[..512]);
+        assert_eq!(t.before(100), &all[..100]);
+    }
 
     #[test]
     fn wav_read_in_blocks_matches_one_pass() {

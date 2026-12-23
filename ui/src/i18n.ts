@@ -416,3 +416,9 @@ export function useT() {
 export function useLang() {
   return useContext(LangContext).lang;
 }
+
+/** UI language before the person has picked one. */
+export function systemLang(): Lang {
+  const nav = navigator.language.toLowerCase();
+  return nav.startsWith("ja") ? "ja" : nav.startsWith("zh") ? "zh" : "en";
+}

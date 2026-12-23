@@ -265,6 +265,8 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: S
         let local_only = meeting.cloud_policy == CloudPolicy::LocalOnly;
         emit = crate::live::wrap(&app, &meeting.id, args.live_lang.clone().filter(|l| !l.is_empty()), local_only, emit);
     }
+    // Live transcription needs the processor and memory more.
+    state.local_ai.stop();
     let rec = Recorder::start(
         RecorderConfig { meeting_id: meeting.id.clone(), folder, locked_lang: args.locked_lang.filter(|l| !l.is_empty()) },
         state.hub.clone(),
@@ -300,6 +302,7 @@ pub async fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> CmdRe
     let rec = state.recorder.lock().unwrap().take().ok_or("not recording")?;
     let id = rec.meeting_id.clone();
     crate::tray::set_recording(&app, false);
+    crate::overlay::close(&app);
     {
         let db = state.db.lock().unwrap();
         db.update_meeting_status(&id, MeetingStatus::Transcribing).map_err(err)?;
@@ -335,6 +338,16 @@ pub struct PipelineEvent {
     done: usize,
     total: usize,
     status: Option<MeetingStatus>,
+}
+
+impl PipelineEvent {
+    pub fn progress(id: &str, stage: &str, done: usize, total: usize) -> Self {
+        Self { meeting_id: id.into(), stage: stage.into(), done, total, status: None }
+    }
+    /// `status` None (meeting gone) still ends the progress display.
+    pub fn finished(id: &str, status: Option<MeetingStatus>) -> Self {
+        Self { meeting_id: id.into(), stage: "finished".into(), done: 1, total: 1, status: status.or(Some(MeetingStatus::Failed)) }
+    }
 }
 
 fn template_hint(id: Option<&str>) -> String {
@@ -427,13 +440,18 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
                 MeetingStatus::Failed
             }
         };
+        // PRD 5.13 V2: no cloud minutes, so let the on-device model write them.
+        if matches!(status, MeetingStatus::Done | MeetingStatus::Queued) {
+            let (app3, mid) = (app.clone(), meeting_id.clone());
+            let _ = tauri::async_runtime::spawn_blocking(move || crate::local_ai::after_processing(&app3, &mid)).await;
+        }
         write_archive(&state, &meeting_id);
         state.processing.lock().unwrap().remove(&meeting_id);
         let _ = app.emit("pipeline", PipelineEvent { meeting_id, stage: "finished".into(), done: 1, total: 1, status: Some(status) });
     });
 }
 
-/// Keeps transcript.txt / minutes.md / minutes.docx next to the audio (F-41).
+/// Keeps transcript.txt / minutes.md / minutes.docx / minutes.pdf next to the audio (F-41).
 pub(crate) fn write_archive(state: &AppState, meeting_id: &str) {
     let ui = state.ui_lang();
     let (m, segs, minutes) = {
@@ -449,6 +467,12 @@ pub(crate) fn write_archive(state: &AppState, meeting_id: &str) {
         }
         if let Ok(docx) = export::minutes_docx(&m, &mins, &segs, ui) {
             let _ = std::fs::write(dir.join("minutes.docx"), docx);
+        }
+        match mra_pdf::minutes_pdf(&m, &mins, &segs, ui) {
+            Ok(pdf) => {
+                let _ = std::fs::write(dir.join("minutes.pdf"), pdf);
+            }
+            Err(e) => tracing::warn!("minutes.pdf of {meeting_id}: {e:#}"),
         }
     }
 }
@@ -545,7 +569,9 @@ pub fn resume_unfinished(app: &AppHandle) {
         });
     }
     for id in ids {
-        spawn_processing(app.clone(), id);
+        if !crate::import::resume(app, &id) {
+            spawn_processing(app.clone(), id);
+        }
     }
 }
 
@@ -566,9 +592,107 @@ pub fn reject_all_ai(state: State<AppState>, meeting_id: String) -> CmdResult<()
     pipeline::reject_all_llm(&state.db, &meeting_id).map_err(err)
 }
 
-#[tauri::command]
-pub fn edit_segment(state: State<AppState>, segment_id: i64, text: String) -> CmdResult<()> {
-    state.db.lock().unwrap().update_segment_user(segment_id, &text).map_err(err)
+/// A correction the glossary could learn from (F-24).
+#[derive(Serialize)]
+pub struct Learnable {
+    from: String,
+    to: String,
+    /// Glossary of the meeting, if it has one.
+    domain_id: Option<String>,
+}
+
+/// Saves a manual edit; returns what the glossary could learn from it.
+#[tauri::command(async)]
+pub fn edit_segment(state: State<AppState>, segment_id: i64, text: String) -> CmdResult<Option<Learnable>> {
+    let ask = state.setting("glossary_learn").as_deref() != Some("0");
+    let default_domain = state.setting("default_domain").filter(|d| !d.is_empty());
+    let db = state.db.lock().unwrap();
+    let (old, meeting): (String, String) = db
+        .conn
+        .query_row("SELECT text_final,meeting_id FROM segments WHERE id=?1", [segment_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?;
+    db.update_segment_user(segment_id, &text).map_err(err)?;
+    let Some((from, to)) = mra_core::dict::suggest_term(&old, &text).filter(|_| ask) else { return Ok(None) };
+    let domain_id = db.get_meeting(&meeting).map_err(err)?.and_then(|m| m.domain_id).filter(|d| !d.is_empty()).or(default_domain);
+    let known = match &domain_id {
+        Some(d) => db.terms(d).map_err(err)?.iter().any(|t| t.term == to && t.aliases.contains(&from)),
+        None => false,
+    };
+    Ok((!known).then_some(Learnable { from, to, domain_id }))
+}
+
+/// What `glossary_learn` did, so it can be undone.
+#[derive(Serialize, Deserialize)]
+pub struct Learned {
+    term_id: String,
+    alias: String,
+    /// The term itself is new, not only the alias.
+    created: bool,
+}
+
+/// Adds "from is misheard for to" to a glossary and records the meeting.
+#[tauri::command(async)]
+pub fn glossary_learn(state: State<AppState>, meeting_id: String, domain_id: String, from: String, to: String) -> CmdResult<Learned> {
+    let clean = |s: String| s.trim().chars().take(100).collect::<String>();
+    let (from, to) = (clean(from), clean(to));
+    if from.is_empty() || to.is_empty() || from == to {
+        return Err("both words are needed and must differ".into());
+    }
+    let mut db = state.db.lock().unwrap();
+    if !db.domains().map_err(err)?.iter().any(|d| d.0 == domain_id) {
+        return Err("glossary not found".into());
+    }
+    let old = db.terms(&domain_id).map_err(err)?.into_iter().find(|t| t.term == to);
+    let created = old.is_none();
+    let mut t = old.unwrap_or_else(|| Term {
+        id: format!("user:{}", uuid::Uuid::new_v4().simple()),
+        domain_id,
+        term: to,
+        aliases: vec![],
+        lang: String::new(),
+        weight: 1.0,
+        note: String::new(),
+        source: "learned".into(),
+        source_url: String::new(),
+    });
+    if t.aliases.contains(&from) {
+        return Err("this is already in the glossary".into());
+    }
+    t.aliases.push(from.clone());
+    let term_id = t.id.clone();
+    let origin = db.term_meeting(&term_id).map_err(err)?.map_or(meeting_id, |m| m.0);
+    db.insert_terms(&[t]).map_err(err)?;
+    db.set_term_meeting(&term_id, &origin).map_err(err)?;
+    Ok(Learned { term_id, alias: from, created })
+}
+
+#[tauri::command(async)]
+pub fn glossary_unlearn(state: State<AppState>, domain_id: String, learned: Learned) -> CmdResult<()> {
+    let mut db = state.db.lock().unwrap();
+    let Some(mut t) = db.terms(&domain_id).map_err(err)?.into_iter().find(|t| t.id == learned.term_id) else { return Ok(()) };
+    t.aliases.retain(|a| *a != learned.alias);
+    if learned.created && t.aliases.is_empty() {
+        return db.delete_term(&t.id).map_err(err);
+    }
+    let origin = db.term_meeting(&t.id).map_err(err)?;
+    db.insert_terms(&[t]).map_err(err)?;
+    match origin {
+        Some((m, _)) => db.set_term_meeting(&learned.term_id, &m).map_err(err),
+        None => Ok(()),
+    }
+}
+
+/// Meetings learned terms came from: term id -> (meeting id, title).
+#[tauri::command(async)]
+pub fn term_origin(state: State<AppState>, domain_id: String) -> CmdResult<std::collections::HashMap<String, (String, String)>> {
+    let db = state.db.lock().unwrap();
+    let mut out = std::collections::HashMap::new();
+    for t in db.terms(&domain_id).map_err(err)?.into_iter().filter(|t| t.source == "learned") {
+        if let Some(m) = db.term_meeting(&t.id).map_err(err)? {
+            out.insert(t.id, m);
+        }
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -598,6 +722,7 @@ pub fn export_meeting(state: State<AppState>, id: String, format: String, path: 
     match format.as_str() {
         "md" => std::fs::write(&path, export::minutes_markdown(&m, &mins, ui).map_err(err)?),
         "docx" => std::fs::write(&path, export::minutes_docx(&m, &mins, &segs, ui).map_err(err)?),
+        "pdf" => std::fs::write(&path, mra_pdf::minutes_pdf(&m, &mins, &segs, ui).map_err(err)?),
         "txt" => std::fs::write(&path, export::transcript_text(&segs, ui)),
         _ => return Err("unknown format".into()),
     }

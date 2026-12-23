@@ -1,7 +1,7 @@
 import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ask, save } from "@tauri-apps/plugin-dialog";
+import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import {
   api,
   Correction,
@@ -15,9 +15,12 @@ import {
   TrackKind,
 } from "../api";
 import { AiTemplate, fmtBytes, x } from "../api2";
+import { Learnable, v } from "../api3";
 import { Key, useT } from "../i18n";
 import { useTx } from "../strings";
 import AiPanel from "../components/AiPanel";
+import LearnBar from "../components/LearnBar";
+import PushDialog from "../components/PushDialog";
 import SpeakersCard from "../components/SpeakersCard";
 import { CaptionsPanel, TranslatePanel } from "../components/TranslatePanel";
 
@@ -68,6 +71,20 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
     }
   };
 
+  const importMedia = async () => {
+    const exts = await v.importExtensions();
+    const picked = await open({ multiple: true, filters: [{ name: "audio / video", extensions: exts }] });
+    const paths = Array.isArray(picked) ? picked : picked ? [picked] : [];
+    if (!paths.length) return;
+    try {
+      const ids = await v.importMedia(paths);
+      setMsg(tx("importStarted", { n: ids.length }));
+    } catch (e) {
+      setMsg(String(e));
+    }
+    load();
+  };
+
   const addTag = async () => {
     const v = window.prompt(tx("tagPrompt"));
     if (!v?.trim()) return;
@@ -108,7 +125,13 @@ function List({ onOpen }: { onOpen: (id: string) => void }) {
         >
           {tx("selectMode")}
         </button>
+        <button onClick={importMedia}>{tx("importMedia")}</button>
       </div>
+      {msg && !selecting && (
+        <div className="small muted" role="status">
+          {msg}
+        </div>
+      )}
       {selecting && (
         <div className="card row">
           <span className="small">{tx("selected")}: {sel.length}</span>
@@ -172,6 +195,8 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const [version, setVersion] = useState(0);
   const [preview, setPreview] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  const [pushing, setPushing] = useState(false);
+  const [localReady, setLocalReady] = useState(false);
   const audios = useRef<Partial<Record<TrackKind, HTMLAudioElement>>>({});
 
   const load = useCallback(
@@ -186,6 +211,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   useEffect(() => {
     load();
     x.aiTemplates().then((r) => setTemplates(r.templates));
+    v.localModels().then((s) => setLocalReady(s.supported && s.models.some((m) => m.installed)));
   }, [load]);
 
   useEffect(() => {
@@ -231,7 +257,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
   const mins = d.minutes?.minutes;
   const busy = ["transcribing", "refining", "summarizing"].includes(m.status) || !!progress;
 
-  const exportAs = async (format: "md" | "docx" | "txt") => {
+  const exportAs = async (format: "md" | "docx" | "pdf" | "txt") => {
     const { name } = await api.defaultExportName(id);
     const path = await save({ defaultPath: `${name}.${format}`, filters: [{ name: format, extensions: [format] }] });
     if (path) {
@@ -282,7 +308,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
       {progress && (
         <div className="col">
           <span className="small muted">
-            {t("processing")}: {progress.stage} {progress.total ? `${progress.done}/${progress.total}` : ""}
+            {t("processing")}: {stageName(progress.stage, tx)} {progress.total ? `${progress.done}/${progress.total}` : ""}
           </span>
           <div className="bar">
             <div style={{ width: progress.total ? `${(progress.done / progress.total) * 100}%` : "15%" }} />
@@ -326,7 +352,22 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
         </button>
         <button onClick={() => exportAs("md")}>{t("export")} .md</button>
         <button onClick={() => exportAs("docx")}>{t("export")} .docx</button>
+        <button onClick={() => exportAs("pdf")}>{t("export")} .pdf</button>
         <button onClick={() => exportAs("txt")}>{t("export")} .txt</button>
+        <button disabled={!mins} onClick={() => setPushing(true)}>
+          {tx("pushBtn")}
+        </button>
+        {localReady && mins && mins.source !== "cloud" && d.segments.length > 0 && (
+          <button
+            disabled={busy}
+            onClick={() => {
+              setMsg(null);
+              v.localMinutes(id).catch((e) => setMsg(String(e) === "recording" ? tx("localRunning") : String(e)));
+            }}
+          >
+            {tx("localRun")}
+          </button>
+        )}
         <button
           className="danger"
           onClick={async () => {
@@ -345,6 +386,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
         )}
       </div>
       {msg && <div className="small muted">{msg}</div>}
+      {pushing && <PushDialog id={id} localOnly={m.cloud_policy === "local_only"} onClose={() => setPushing(false)} />}
       <TagsAndStorage id={id} version={version} onChanged={load} />
       {preview !== null && (
         <div className="card">
@@ -368,6 +410,7 @@ function Detail({ id, onBack }: { id: string; onBack: () => void }) {
         <MinutesView
           minutes={mins}
           source={mins.source}
+          model={d.minutes!.model}
           onJump={jump}
           onToggleAction={(i, done) => api.setActionDone(id, i, done).then(load)}
         />
@@ -438,15 +481,18 @@ function Evidence({ ev, onJump }: { ev: number[]; onJump: (l: number) => void })
 function MinutesView({
   minutes,
   source,
+  model,
   onJump,
   onToggleAction,
 }: {
   minutes: NonNullable<MeetingDetail["minutes"]>["minutes"];
   source: string;
+  model: string;
   onJump: (l: number) => void;
   onToggleAction: (i: number, done: boolean) => void;
 }) {
   const t = useT();
+  const tx = useTx();
   const section = (title: string, items: EvidenceItem[]): ReactNode =>
     items.length > 0 && (
       <div className="card">
@@ -464,7 +510,7 @@ function MinutesView({
   return (
     <div className="col">
       <span className="badge" style={{ alignSelf: "flex-start" }}>
-        {source === "local" ? t("local_result") : t("cloud_result")}
+        {source !== "local" ? t("cloud_result") : model === "rules" ? t("local_result") : tx("localByModel", { m: model })}
       </span>
       <div className="card">
         <h3>{t("summary")}</h3>
@@ -499,6 +545,12 @@ function MinutesView({
       {section(t("questions"), minutes.open_questions)}
     </div>
   );
+}
+
+/** Stage names from the string table; unknown stages show as they are. */
+function stageName(stage: string, tx: (k: string) => string) {
+  const s = tx(`stage_${stage}`);
+  return s.startsWith("stage_") ? stage : s;
 }
 
 /** Renders text with applied corrections highlighted by source (F-31). */
@@ -551,6 +603,7 @@ function Transcript({
 }) {
   const t = useT();
   const [editing, setEditing] = useState<number | null>(null);
+  const [learn, setLearn] = useState<Learnable | null>(null);
   const bySeg = useMemo(() => {
     const m = new Map<number, Correction[]>();
     d.corrections.forEach((c) => m.set(c.segment_id, [...(m.get(c.segment_id) ?? []), c]));
@@ -559,6 +612,7 @@ function Transcript({
 
   return (
     <div className="card transcript">
+      {learn && <LearnBar meetingId={d.meeting.id} item={learn} onClose={() => setLearn(null)} />}
       <div className="row small muted">
         <mark className="dict">{t("dict_fix")}</mark>
         <mark className="llm">{t("ai_fix")}</mark>
@@ -585,7 +639,8 @@ function Transcript({
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => e.key === "Escape" && setEditing(null)}
                 onBlur={async (e) => {
-                  await api.editSegment(s.id, e.target.value);
+                  const l = await api.editSegment(s.id, e.target.value);
+                  if (l) setLearn(l);
                   setEditing(null);
                   onChanged();
                 }}

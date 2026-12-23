@@ -110,6 +110,17 @@ fn names(spans: &[Span], pre: &str) -> HashMap<i32, String> {
     order.into_iter().enumerate().map(|(i, s)| (s, format!("{pre}{}", i + 1))).collect()
 }
 
+/// One speaker's stretches, without those where others talk at the same time.
+fn clips<'a>(samples: &'a [f32], spans: &[Span], speaker: i32) -> Vec<&'a [f32]> {
+    let at = |t: f32| ((t.max(0.0) * diarize::SR as f32) as usize).min(samples.len());
+    let clear = |s: &Span| !spans.iter().any(|o| o.speaker != speaker && o.start < s.end && o.end > s.start);
+    let own: Vec<&Span> = spans.iter().filter(|s| s.speaker == speaker && s.end > s.start).collect();
+    let alone: Vec<&Span> = own.iter().copied().filter(|s| clear(s)).collect();
+    let secs: f32 = alone.iter().map(|s| s.end - s.start).sum();
+    let use_ = if secs >= diarize::MIN_VOICE_SECS as f32 { alone } else { own };
+    use_.into_iter().map(|s| &samples[at(s.start)..at(s.end)]).collect()
+}
+
 /// Diarizes the meeting's tracks and labels its transcript lines. A no-op
 /// when the speaker models are not installed or the setting is off.
 pub fn diarize_meeting(state: &AppState, id: &str) -> Result<()> {
@@ -128,6 +139,10 @@ pub fn diarize_meeting(state: &AppState, id: &str) -> Result<()> {
     }
     // Staged loading (D7): speech models out before speaker models come in.
     state.hub.unload_all();
+    let default = crate::import::is_import(state, id).then(|| crate::import::generic_speaker(ui));
+    let known = crate::voices::Known::load(state);
+    known.reset(&state.db.lock().unwrap(), id)?;
+    let mut found: Vec<(Speaker, Vec<f32>)> = Vec::new();
     let models = Models::load(&models_dir, threads(), 0.5).map_err(|e| anyhow!("speaker models: {e:#}"))?;
     for (kind, path, _) in todo {
         let samples = mra_asr::read_wav_16k(Path::new(&path))?;
@@ -155,11 +170,16 @@ pub fn diarize_meeting(state: &AppState, id: &str) -> Result<()> {
         } else {
             names(&spans, prefix(kind, two, ui))
         };
+        let voices: HashMap<i32, Vec<f32>> = if known.is_empty() {
+            HashMap::new()
+        } else {
+            infos.iter().filter_map(|i| Some((i.index, models.voice(&clips(&samples, &spans, i.index))?))).collect()
+        };
         let db = state.db.lock().unwrap();
         let segs: Vec<_> = db.segments(id)?.into_iter().filter(|s| s.track_kind == kind).collect();
         let utts: Vec<Utterance> = segs.iter().map(|s| Utterance { start_ms: s.start_ms, end_ms: s.end_ms }).collect();
         for (seg, sp) in segs.iter().zip(diarize::assign(&utts, &spans)) {
-            store::set_segment_speaker(&db, seg.id, sp.and_then(|i| name_of.get(&i)).map(String::as_str))?;
+            store::set_segment_speaker(&db, seg.id, sp.and_then(|i| name_of.get(&i)).map(String::as_str).or(default))?;
         }
         let rows: Vec<Speaker> = infos
             .iter()
@@ -175,7 +195,12 @@ pub fn diarize_meeting(state: &AppState, id: &str) -> Result<()> {
             })
             .collect();
         store::save_speakers(&db, id, kind.as_str(), &rows)?;
+        found.extend(rows.into_iter().filter_map(|r| Some((r.clone(), voices.get(&(r.idx as i32))?.clone()))));
         tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, speakers = distinct, secs = t.elapsed().as_secs_f32(), "diarization done");
+    }
+    if !found.is_empty() {
+        let n = known.apply(&state.db.lock().unwrap(), id, &found)?;
+        tracing::info!(meeting = %id, speakers = found.len(), recognised = n, "known voices");
     }
     Ok(())
 }

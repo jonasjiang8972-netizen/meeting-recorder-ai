@@ -15,6 +15,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 mra-core = { path = "../crates/core" }
 mra-asr = { path = "../crates/asr" }
+mra-media = { path = "../crates/media" }
+mra-pdf = { path = "../crates/pdf" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,7 +25,7 @@ tracing.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 reqwest.workspace = true
-tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri = { version = "2", features = ["tray-icon", "protocol-asset", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
@@ -35,6 +37,8 @@ hound = "3.5"
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["static"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 sha2 = "0.10"
+base64 = "0.22"
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls", "ring", "webpki-roots"] }
 bzip2 = "0.5"
 tar = "0.4"
 futures = "0.3"

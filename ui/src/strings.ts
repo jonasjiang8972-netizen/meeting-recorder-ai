@@ -1852,6 +1852,461 @@ export const STR: Record<string, [string, string, string]> = {
 "会议类型",
 "会議タイプ",
 "Meeting type"
+],
+"importMedia": [
+"导入音视频",
+"音声・動画を取り込む",
+"Import audio/video"
+],
+"importStarted": [
+"已开始导入 {n} 个文件，完成后会出现在列表里",
+"{n} 件の取り込みを開始しました。終わると一覧に表示されます",
+"Importing {n} file(s); they appear in the list when done"
+],
+"stage_importing": [
+"正在读取文件",
+"ファイルを読み込み中",
+"Reading file"
+],
+"stage_transcribing": [
+"正在转写",
+"文字起こし中",
+"Transcribing"
+],
+"stage_diarizing": [
+"正在区分说话人",
+"話者を識別中",
+"Separating speakers"
+],
+"stage_local_minutes": [
+"本地模型正在写纪要",
+"ローカルモデルが議事録を作成中",
+"Local model is writing the minutes"
+],
+"localByModel": [
+"本地生成（{m}）",
+"ローカル生成（{m}）",
+"Generated locally ({m})"
+],
+"localRun": [
+"用本地模型写纪要",
+"ローカルモデルで議事録を作成",
+"Write minutes with the local model"
+],
+"localRunning": [
+"录音时不能运行本地模型，请在录音结束后再试",
+"録音中はローカルモデルを使えません。録音後にお試しください",
+"The local model cannot run while recording; try again afterwards"
+],
+"localTitle": [
+"本地小模型（离线纪要）",
+"ローカル小型モデル（オフライン議事録）",
+"Local model (offline minutes)"
+],
+"localIntro": [
+"“仅本地”、断网或没有 Key 的会议，用本机模型写摘要、决策和待办，内容不离开这台电脑。质量低于云端大模型，分析需要几分钟。",
+"「ローカルのみ」、オフライン、キー未設定の会議で、要約・決定事項・ToDo をこの PC 内で作成します。クラウドの大規模モデルより精度は低く、数分かかります。",
+"For local-only meetings, or without network or key, a model on this computer writes the summary, decisions and action items. Nothing leaves the computer. Quality is below large cloud models and it takes a few minutes."
+],
+"localEnabled": [
+"会后自动使用",
+"会議後に自動で使う",
+"Use automatically after meetings"
+],
+"localUnsupported": [
+"这台电脑的处理器不支持（需要 AVX2），会继续使用规则版分析。",
+"この PC のプロセッサーは対応していません（AVX2 が必要）。ルール版の分析を使います。",
+"This processor is not supported (AVX2 needed); rule-based analysis stays in use."
+],
+"localBest": [
+"推荐，需约 3 GB 空闲内存",
+"推奨。空きメモリ約 3 GB が必要",
+"Recommended; needs about 3 GB of free memory"
+],
+"localSmall": [
+"空闲内存不足 3 GB 时使用",
+"空きメモリが 3 GB 未満のときに使用",
+"Used when less than 3 GB of memory is free"
+],
+"localFree": [
+"当前空闲内存约 {n} GB",
+"現在の空きメモリ 約 {n} GB",
+"About {n} GB of memory is free now"
+],
+"voicesTitle": [
+"跨会议认人",
+"会議をまたいだ話者の認識",
+"Recognise people across meetings"
+],
+"voicesIntro": [
+"在会议的说话人卡片里点“记住这个人”后，以后的会议会自动显示姓名。声纹加密存放在本机，不上传、不导出。",
+"会議の話者カードで「この人を覚える」を押すと、以降の会議で名前が自動表示されます。声紋は暗号化してこの PC に保存し、送信や書き出しはしません。",
+"After “Remember this person” on a meeting's speaker card, later meetings show the name by themselves. Voiceprints are stored encrypted on this computer, never uploaded or exported."
+],
+"voicesOn": [
+"自动识别已记住的人",
+"覚えた人を自動で認識する",
+"Recognise remembered people automatically"
+],
+"voicesNone": [
+"还没有记住任何人",
+"まだ誰も覚えていません",
+"Nobody remembered yet"
+],
+"voicesDelAll": [
+"删除全部声纹",
+"すべての声紋を削除",
+"Delete all voiceprints"
+],
+"voicesDelConfirm": [
+"删除后无法恢复，以后的会议不再识别。已显示的姓名不变。确定删除？",
+"削除すると元に戻せず、以降の会議で認識されません。表示済みの名前は残ります。削除しますか？",
+"This cannot be undone and later meetings will not recognise them. Names already shown stay. Delete?"
+],
+"voicesNeedModels": [
+"需要先安装“说话人识别”模型",
+"先に話者識別モデルをインストールしてください",
+"Install the speaker models first"
+],
+"voiceRemember": [
+"记住这个人",
+"この人を覚える",
+"Remember this person"
+],
+"voiceName": [
+"姓名",
+"名前",
+"Name"
+],
+"voiceConsent": [
+"已取得本人同意",
+"本人の同意を得ました",
+"This person has agreed"
+],
+"voiceConsentNote": [
+"声纹属于生物特征信息。请先告诉对方：声纹只加密保存在这台电脑，用于以后的会议自动显示姓名，可随时删除。",
+"声紋は生体情報です。この PC に暗号化して保存し、以降の会議で名前を表示するために使うこと、いつでも削除できることを本人に伝えてください。",
+"A voiceprint is biometric data. Tell the person that it is stored encrypted on this computer only, is used to show their name in later meetings, and can be deleted at any time."
+],
+"voiceSaved": [
+"已记住 {n}，以后的会议会自动识别",
+"{n} さんを覚えました。以降の会議で自動認識します",
+"{n} is remembered and will be recognised in later meetings"
+],
+"voiceNoAudio": [
+"这位说话人的录音已删除，无法记住",
+"この話者の録音は削除済みのため覚えられません",
+"The audio of this speaker is gone, so the voice cannot be remembered"
+],
+"voiceTooShort": [
+"这位说话人说话太少（至少需要约 4 秒）",
+"この話者の発言が短すぎます（約 4 秒以上必要）",
+"Too little speech from this person (about 4 seconds needed)"
+],
+"voiceAuto": [
+"自动识别",
+"自動認識",
+"Recognised"
+],
+"voiceAutoTip": [
+"由声纹自动识别，可能有误。改名即可纠正。",
+"声紋による自動認識です。違う場合は名前を変更してください。",
+"Recognised by voice and may be wrong. Rename to correct it."
+],
+"mergeInto": [
+"合并到…",
+"統合先…",
+"Merge into…"
+],
+"mergeConfirm": [
+"把“{a}”的全部发言归到“{b}”，不能拆回。确定合并？",
+"「{a}」の発言をすべて「{b}」にまとめます。元に戻せません。統合しますか？",
+"All lines of “{a}” move to “{b}”. This cannot be split again. Merge?"
+],
+"learnAsk": [
+"把这个改动加入词库？以后自动替换。",
+"この修正を用語集に追加しますか？以降は自動で置き換えます。",
+"Add this correction to the glossary? It will be replaced automatically from now on."
+],
+"learnAdd": [
+"加入词库",
+"用語集に追加",
+"Add to glossary"
+],
+"learnDone": [
+"已加入词库：{a} → {b}",
+"用語集に追加しました：{a} → {b}",
+"Added to the glossary: {a} → {b}"
+],
+"learnPick": [
+"选择词库",
+"用語集を選択",
+"Pick a glossary"
+],
+"learnToggle": [
+"手动改逐字稿后，提示加入词库",
+"文字起こしを手直ししたとき、用語集への追加を提案する",
+"Offer to add manual transcript corrections to the glossary"
+],
+"learnFrom": [
+"来自会议",
+"会議から",
+"From meeting"
+],
+"undo": [
+"撤销",
+"元に戻す",
+"Undo"
+],
+"dismiss": [
+"忽略",
+"無視",
+"Dismiss"
+],
+"pushBtn": [
+"发送纪要…",
+"議事録を送信…",
+"Send minutes…"
+],
+"pushTitle": [
+"发送纪要",
+"議事録を送信",
+"Send minutes"
+],
+"pushTo": [
+"发送到",
+"送信先",
+"Send to"
+],
+"pushNoTarget": [
+"还没有配置发送目标。请到“设置 → 发送纪要”添加。",
+"送信先がありません。「設定 → 議事録の送信」で追加してください。",
+"No target yet. Add one in Settings → Sending minutes."
+],
+"pushLocal": [
+"这场会议设为“仅本地”，不能发送。要发送请先改为“允许上云”。",
+"この会議は「ローカルのみ」のため送信できません。送信するには「クラウド許可」に変更してください。",
+"This meeting is local only and cannot be sent. Allow cloud for it first."
+],
+"pushWarn": [
+"将发送下面的纪要文字，不含录音和逐字稿。发出后无法撤回。",
+"以下の議事録テキストを送信します。録音と文字起こしは含みません。送信後は取り消せません。",
+"The minutes below will be sent, without audio or transcript. This cannot be taken back."
+],
+"pushParts": [
+"内容较长，将分 {n} 条发送",
+"長いため {n} 件に分けて送信します",
+"Long text: sent as {n} messages"
+],
+"pushSend": [
+"确认发送",
+"送信する",
+"Send now"
+],
+"pushSending": [
+"发送中…",
+"送信中…",
+"Sending…"
+],
+"pushOk": [
+"已发送",
+"送信しました",
+"Sent"
+],
+"pushFailed": [
+"发送失败",
+"送信に失敗しました",
+"Sending failed"
+],
+"pushChanged": [
+"预览后纪要有变化，已更新预览，请再确认一次",
+"プレビュー後に議事録が変わりました。更新したので再度ご確認ください",
+"The minutes changed after the preview. It is updated; please check again"
+],
+"pushHistory": [
+"发送记录",
+"送信履歴",
+"Sent before"
+],
+"pushRetry": [
+"重新发送",
+"再送信",
+"Send again"
+],
+"pushAttempts": [
+"尝试 {n} 次",
+"{n} 回試行",
+"{n} attempt(s)"
+],
+"pushSettings": [
+"发送纪要",
+"議事録の送信",
+"Sending minutes"
+],
+"pushIntro": [
+"使用你自己的群机器人或邮箱。地址、密钥和密码只存在系统钥匙串，保存后不再显示。每次发送前都会预览并确认。",
+"ご自身のグループボットまたはメールを使います。アドレス、シークレット、パスワードは OS のキーチェーンだけに保存し、再表示しません。送信前に毎回プレビューで確認します。",
+"Uses your own group bot or mailbox. Addresses, secrets and passwords are kept only in the system keychain and not shown again. Every message is previewed and confirmed before sending."
+],
+"ch_feishu": [
+"飞书群机器人",
+"Feishu / Lark ボット",
+"Feishu / Lark bot"
+],
+"ch_dingtalk": [
+"钉钉群机器人",
+"DingTalk ボット",
+"DingTalk bot"
+],
+"ch_slack": [
+"Slack",
+"Slack",
+"Slack"
+],
+"ch_email": [
+"邮箱",
+"メール",
+"E-mail"
+],
+"pushName": [
+"备注名（如：产品组群）",
+"名前（例：製品チーム）",
+"Name (e.g. product team)"
+],
+"pushUrl": [
+"Webhook 地址",
+"Webhook URL",
+"Webhook address"
+],
+"pushSecret": [
+"签名密钥（可选）",
+"署名シークレット（任意）",
+"Signing secret (optional)"
+],
+"pushKeep": [
+"已保存，留空表示不改",
+"保存済み。空欄なら変更しません",
+"Saved; leave empty to keep"
+],
+"pushSet": [
+"已配置",
+"設定済み",
+"Set up"
+],
+"mailHost": [
+"SMTP 服务器",
+"SMTP サーバー",
+"SMTP server"
+],
+"mailPort": [
+"端口",
+"ポート",
+"Port"
+],
+"mailUser": [
+"用户名",
+"ユーザー名",
+"User name"
+],
+"mailPass": [
+"密码或授权码",
+"パスワード",
+"Password"
+],
+"mailFrom": [
+"发件人",
+"差出人",
+"From"
+],
+"mailTo": [
+"收件人（逗号分隔）",
+"宛先（カンマ区切り）",
+"To (comma separated)"
+],
+"mailPdf": [
+"附上纪要 PDF（不含逐字稿）",
+"議事録 PDF を添付（文字起こしは含まない）",
+"Attach the minutes as PDF (without transcript)"
+],
+"cleanTitle": [
+"录音自动清理",
+"録音の自動削除",
+"Automatic audio cleanup"
+],
+"cleanIntro": [
+"只删除录音文件，逐字稿和纪要保留。正在录音、处理中或处理失败的会议不会清理。",
+"録音ファイルだけを削除し、文字起こしと議事録は残します。録音中・処理中・処理失敗の会議は対象外です。",
+"Deletes audio files only; transcript and minutes stay. Meetings being recorded or processed, or that failed, are left alone."
+],
+"cleanKeep": [
+"录音保留天数",
+"録音を残す日数",
+"Days to keep audio"
+],
+"cleanOn": [
+"开启",
+"オンにする",
+"Turn on"
+],
+"cleanOff": [
+"关闭",
+"オフにする",
+"Turn off"
+],
+"cleanApply": [
+"修改",
+"変更",
+"Change"
+],
+"cleanConfirm": [
+"现在有 {n} 场会议的录音超过 {d} 天，共 {s}，开启后会立即删除，无法恢复。确定开启？",
+"{d} 日を過ぎた録音が {n} 件（{s}）あり、オンにするとすぐに削除され、元に戻せません。オンにしますか？",
+"{n} meeting(s) have audio older than {d} days ({s}). Turning this on deletes it now, for good. Continue?"
+],
+"cleanConfirm0": [
+"现在没有超过 {d} 天的录音。以后到期的录音会自动删除，无法恢复。确定开启？",
+"{d} 日を過ぎた録音は今はありません。今後は期限が来ると自動で削除され、元に戻せません。オンにしますか？",
+"No audio is older than {d} days now. From now on, audio that gets older is deleted for good. Continue?"
+],
+"cleanActive": [
+"已开启：录音保留 {d} 天",
+"オン：録音を {d} 日間保存",
+"On: audio is kept for {d} days"
+],
+"cleanLog": [
+"清理日志",
+"削除の記録",
+"Cleanup log"
+],
+"cleanLogNone": [
+"还没有清理过",
+"まだ削除はありません",
+"Nothing cleaned yet"
+],
+"overlayOpen": [
+"字幕悬浮窗",
+"字幕ウィンドウ",
+"Caption window"
+],
+"overlayWait": [
+"等待说话…",
+"発話を待っています…",
+"Waiting for speech…"
+],
+"overlayFont": [
+"字号",
+"文字サイズ",
+"Text size"
+],
+"overlayOpacity": [
+"背景不透明度",
+"背景の濃さ",
+"Background opacity"
+],
+"overlayClose": [
+"关闭",
+"閉じる",
+"Close"
 ]
 };
 

@@ -158,7 +158,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(
 
 /// Current database schema version. Bump it and append a step to `MIGRATIONS`
 /// whenever a release changes the schema; never edit a shipped step.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// Migration steps; `MIGRATIONS[i]` takes the schema from version `i` to `i + 1`.
 /// Step 0 is the MVP schema, which `SCHEMA` already creates.
@@ -227,6 +227,43 @@ CREATE TABLE IF NOT EXISTS ai_cross (
     member_hash TEXT NOT NULL,
     json TEXT NOT NULL,
     model TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+)
+"#,
+    // v4: known voices, push history and audio cleanup (product PRD 5.13).
+    r#"
+CREATE TABLE IF NOT EXISTS voiceprints (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    model TEXT NOT NULL,
+    sealed BLOB NOT NULL,
+    talk_ms INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS speaker_matches (
+    meeting_id TEXT NOT NULL,
+    track TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    voiceprint_id TEXT NOT NULL,
+    score REAL NOT NULL,
+    PRIMARY KEY (meeting_id, track, idx)
+);
+CREATE TABLE IF NOT EXISTS push_log (
+    id INTEGER PRIMARY KEY,
+    meeting_id TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    status TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    error TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS push_log_meeting ON push_log(meeting_id);
+CREATE TABLE IF NOT EXISTS cleanup_log (
+    id INTEGER PRIMARY KEY,
+    meeting_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
     created_at INTEGER NOT NULL
 )
 "#,
@@ -392,6 +429,8 @@ impl Db {
         self.conn.execute("DELETE FROM fts WHERE meeting_id=?1", [id])?;
         self.conn.execute("DELETE FROM ai_outputs WHERE meeting_id=?1", [id])?;
         self.conn.execute("DELETE FROM ai_qa WHERE meeting_id=?1", [id])?;
+        self.conn.execute("DELETE FROM speaker_matches WHERE meeting_id=?1", [id])?;
+        self.conn.execute("DELETE FROM push_log WHERE meeting_id=?1", [id])?;
         // The usage ledger keeps its rows so totals never shrink.
         self.conn.execute("UPDATE llm_usage SET meeting_deleted=1 WHERE meeting_id=?1", [id])?;
         self.conn.execute("DELETE FROM meetings WHERE id=?1", [id])?;
@@ -640,6 +679,24 @@ impl Db {
         }
         tx.commit()?;
         Ok(terms.len())
+    }
+
+    /// Records which meeting a learned term came from (F-24).
+    pub fn set_term_meeting(&self, term_id: &str, meeting_id: &str) -> Result<()> {
+        self.conn.execute("UPDATE terms SET from_meeting_id=?2 WHERE id=?1", params![term_id, meeting_id])?;
+        Ok(())
+    }
+
+    /// Meeting a term was learned from, if any and still present: (id, title).
+    pub fn term_meeting(&self, term_id: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT m.id, m.title FROM terms t JOIN meetings m ON m.id=t.from_meeting_id WHERE t.id=?1",
+                [term_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
     }
 
     pub fn terms(&self, domain_id: &str) -> Result<Vec<crate::dict::Term>> {
@@ -954,5 +1011,39 @@ pub(crate) mod tests {
         db.set_chunk("m1", "refine", 0, "done", None, Some("[]"), 10, 5, 0.001).unwrap();
         assert_eq!(db.chunk_result("m1", "refine", 0).unwrap().as_deref(), Some("[]"));
         assert_eq!(db.usage("m1").unwrap().0, 20);
+    }
+
+    /// PRD 5.13 V10. Slow to set up, so run by hand:
+    /// `cargo test --release -p mra-core search_1000 -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measurement"]
+    fn search_1000_meetings_within_a_second() {
+        let path = std::env::temp_dir().join(format!("mra-search-{}.db", std::process::id()));
+        let db = Db::open(&path).unwrap();
+        let words = ["预算", "上线", "测试环境", "客户", "需求", "评审", "延期", "接口", "合同", "排期", "我们", "这个", "确认", "下周"];
+        db.conn.execute_batch("BEGIN").unwrap();
+        for m in 0..1000usize {
+            // About one hour of speech: 15,000 characters.
+            let mut x = m as u64 * 7919 + 1;
+            let mut body = String::new();
+            while body.len() < 45_000 {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                body.push_str(words[(x >> 33) as usize % words.len()]);
+            }
+            if m % 100 == 7 {
+                body.push_str("凤凰计划启动");
+            }
+            db.conn.execute("INSERT INTO fts(meeting_id,kind,body) VALUES(?1,'transcript',?2)", params![format!("m{m}"), body]).unwrap();
+        }
+        db.conn.execute_batch("COMMIT").unwrap();
+        for (q, hits) in [("凤凰计划", 10), ("凤凰", 10), ("不存在的词语", 0), ("测试环境", 200), ("无此", 0)] {
+            let t = std::time::Instant::now();
+            assert_eq!(db.search(q).unwrap().len(), hits, "{q}");
+            let ms = t.elapsed().as_millis();
+            println!("{q}: {hits} hits in {ms} ms");
+            assert!(ms < 1000, "{q} took {ms} ms");
+        }
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 }

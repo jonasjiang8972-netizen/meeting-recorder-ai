@@ -26,6 +26,7 @@ pub struct AppState {
     pub ai_running: Mutex<std::collections::HashMap<String, Progress>>,
     /// Running or failed translations, by meeting id.
     pub translating: Mutex<std::collections::HashMap<String, Progress>>,
+    pub local_ai: crate::local_ai::Control,
 }
 
 /// Progress of a background job shown in the UI.
@@ -82,6 +83,7 @@ impl AppState {
             processing: Mutex::new(Default::default()),
             ai_running: Mutex::new(Default::default()),
             translating: Mutex::new(Default::default()),
+            local_ai: Default::default(),
         })
     }
 

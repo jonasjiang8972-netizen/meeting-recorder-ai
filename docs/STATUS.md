@@ -31,8 +31,7 @@
 - 内置词库只有 36 条种子词条（带来源网址），PRD 要求每套中日文各 ≥300 条。
 - 中文拼音、日文假名的同音模糊匹配暂用二字重合近似。
 - 全文搜索暂用 LIKE，未用 FTS5 MATCH 排序。
-- 未做：远程配置下发、数据库 SQLCipher 加密、自动更新与签名公证、企业 policy.json、云端语音识别兜底（Azure）。
-- V1 范围未做：说话人分离、性别标记、跨会议认人、本地小模型离线纪要、实时字幕悬浮窗。
+- 未做：远程配置下发、数据库 SQLCipher 加密、签名公证、企业 policy.json、云端语音识别兜底（Azure）。
 
 ## 桌面版同步（v0.2.0，PRD 5.11）
 
@@ -40,6 +39,21 @@
 - 桌面命令在 `src-tauri/src/ai_cmds.rs`、`speakers.rs`（说话人模型下载与会后分离）、`live.rs`（实时字幕保存与翻译）
 - 界面：会议详情新增“AI 处理 / 翻译 / 实时字幕”页签和说话人卡片，新增“跨会议汇总”“AI 用量”页，设置里新增说话人模型
 - 未在真机上验证：说话人分离在 macOS / Windows 的速度和内存、实时翻译的延迟；界面只做了编译检查
+
+## V1（v0.3.0，PRD 5.13）
+
+| 项 | 代码 | 验证情况 |
+| --- | --- | --- |
+| 跨会议认人 | `crates/core/src/voiceprint.rs`、`src-tauri/src/voices.rs` | 单测；一段四人中文录音上同一人片段得分 0.47–0.78，不同人最高 0.23，混有两人声音的片段 0.50；阈值取 0.50。PRD 的准确率（≥90%）和误认率（≤2%）要用真实多场会议验证 |
+| 本地小模型纪要 | `crates/local-llm`（llama.cpp）、`crates/core/src/local_minutes.rs`、`src-tauri/src/local_ai.rs` | 单测；模型在独立程序 `mra-local-llm` 里运行。真实模型的质量、速度和内存未测 |
+| PDF 导出 | `crates/pdf` | 单测；中日韩英文字可提取。使用系统字体 |
+| 发送纪要 | `crates/core/src/push.rs`、`src-tauri/src/push_cmds.rs` | 签名、分段、重试、拒发“仅本地”有单测；没有向真实的群或邮箱发过 |
+| 导入音视频 | `crates/media`、`src-tauri/src/import.rs` | 解码有单测（mp3 / m4a / flac / ogg / mp4）；用真实语音模型导入过 2 小时 m4a，约 8 分钟转写完，内存峰值约 450 MB（Linux 4 核） |
+| 词库自学习、合并说话人、录音清理 | `commands.rs`、`ai_cmds.rs`、`cleanup.rs` | 单测 |
+| 字幕悬浮窗 | `src-tauri/src/overlay.rs`、`ui/src/Overlay.tsx` | Linux 真实程序里能打开、置顶并收到字幕；macOS / Windows 的置顶、透明和 CPU 占用（≤5%）未在真机测 |
+| 搜索 | `Db::search` | 1,000 场一小时会议，最慢 44 毫秒（Linux） |
+
+本地小模型在 x86 上需要支持 AVX2 的处理器；不支持时设置页会说明，并继续使用规则版分析。
 
 ## 已知问题
 

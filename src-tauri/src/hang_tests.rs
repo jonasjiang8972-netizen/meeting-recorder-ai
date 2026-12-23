@@ -2,7 +2,7 @@
 //! while holding it blocks forever and freezes the window (v0.2.0).
 
 use crate::state::AppState;
-use crate::{ai_cmds as a, commands as c};
+use crate::{ai_cmds as a, cleanup as cl, commands as c, import, keychain, local_ai as l, push_cmds as pu, voices as v};
 use mra_core::model::*;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -80,7 +80,7 @@ fn check_all(p: &Probe) {
     assert!(p.dir.join("meetings").join(ID).join("minutes.md").exists());
     p.returns("get_meeting", move |h| c::get_meeting(h.state(), id()).map(|_| ())).unwrap();
     p.returns("get_providers", |h| c::get_providers(h.state()).map(|_| ())).unwrap();
-    for f in ["txt", "md", "docx"] {
+    for f in ["txt", "md", "docx", "pdf"] {
         let path = out(f);
         p.returns("export_meeting", move |h| c::export_meeting(h.state(), id(), f.into(), path)).unwrap();
     }
@@ -98,6 +98,18 @@ fn check_all(p: &Probe) {
     let path = out("all.zip");
     assert_eq!(p.returns("export_zip", move |h| a::export_zip(h.state(), vec![id()], path, Some("en".into()))).unwrap(), 1);
     p.returns("speakers_pack", |h| a::speakers_pack(h.state()));
+    p.returns("local_model_status", |h| l::local_model_status(h.state()));
+    p.returns("voices_list", |h| v::voices_list(h.state())).unwrap();
+    p.returns("voice_matches", move |h| v::voice_matches(h.state(), id())).unwrap();
+    p.returns("voice_remember", move |h| v::voice_remember(h.state(), id(), "我".into(), "王".into(), true)).unwrap_err();
+    p.returns("cleanup_preview", |h| cl::cleanup_preview(h.state(), 30)).map(|_| ()).unwrap();
+    p.returns("cleanup_log", |h| cl::cleanup_log(h.state())).map(|_| ()).unwrap();
+    p.returns("push_targets", |h| pu::push_targets(h.state()));
+    p.returns("push_history", move |h| pu::push_history(h.state(), id())).map(|_| ()).unwrap();
+    let _ = p.returns("push_preview", move |h| pu::push_preview(h.state(), id()));
+    p.returns("speaker_merge", move |h| a::speaker_merge(h.state(), id(), "a".into(), "b".into())).unwrap_err();
+    p.returns("term_origin", |h| c::term_origin(h.state(), "it".into())).unwrap();
+    p.returns("is_import", |h| import::is_import(&h.state::<AppState>(), ID));
     p.returns("qa_ask", move |h| {
         // Local-only and keyless meetings are refused, but the call returns.
         tauri::async_runtime::block_on(a::qa_ask(h.state(), id(), "?".into(), false)).map(|_| ())
@@ -140,4 +152,110 @@ fn zero_duration_is_filled_from_the_audio() {
     st.db.lock().unwrap().add_track(ID, TrackKind::Mic, &wav.to_string_lossy(), "wav_pcm16", 16_000).unwrap();
     c::fill_missing_durations(&st);
     assert_eq!(st.db.lock().unwrap().get_meeting(ID).unwrap().unwrap().duration_ms, 2_500);
+}
+
+fn silent_wav(path: &std::path::Path) {
+    let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    (0..16_000).for_each(|_| w.write_sample(0i16).unwrap());
+    w.finalize().unwrap();
+}
+
+#[test]
+fn cleanup_deletes_only_old_audio_of_finished_meetings() {
+    let (_app, p) = Probe::new();
+    let st = p.app.state::<AppState>();
+    let folder = p.dir.join("meetings").join(ID);
+    let (own, outside) = (folder.join("mic.wav"), p.dir.join("outside.wav"));
+    silent_wav(&own);
+    silent_wav(&outside);
+    {
+        let db = st.db.lock().unwrap();
+        db.add_track(ID, TrackKind::Mic, &own.to_string_lossy(), "wav_pcm16", 16_000).unwrap();
+        db.add_track(ID, TrackKind::System, &outside.to_string_lossy(), "wav_pcm16", 16_000).unwrap();
+    }
+    // Off: nothing happens.
+    assert_eq!(cl::run(&st).unwrap(), 0);
+    // Being processed, or not finished: left alone.
+    st.processing.lock().unwrap().insert(ID.into());
+    assert_eq!(p.returns("cleanup_set", |h| cl::cleanup_set(h.state(), Some(30))).unwrap(), 0);
+    st.processing.lock().unwrap().clear();
+    st.db.lock().unwrap().update_meeting_status(ID, MeetingStatus::Failed).unwrap();
+    assert_eq!(cl::run(&st).unwrap(), 0);
+    st.db.lock().unwrap().update_meeting_status(ID, MeetingStatus::Done).unwrap();
+    // Too recent.
+    let started = |days: i64| {
+        let at = chrono::Utc::now().timestamp_millis() - days * 86_400_000;
+        st.db.lock().unwrap().conn.execute("UPDATE meetings SET started_at=?1", [at]).unwrap();
+    };
+    started(29);
+    assert_eq!(cl::run(&st).unwrap(), 0);
+    assert!(own.exists());
+    started(31);
+    assert_eq!(cl::run(&st).unwrap(), 1);
+    assert!(!own.exists() && outside.exists());
+    // Transcript and minutes stay, and the log says what went.
+    assert_eq!(st.db.lock().unwrap().segments(ID).unwrap().len(), 1);
+    assert!(st.db.lock().unwrap().latest_summary(ID).unwrap().is_some());
+    assert_eq!(cl::cleanup_log(p.app.state()).unwrap().len(), 1);
+    assert_eq!(cl::run(&st).unwrap(), 0);
+    assert!(cl::cleanup_set(p.app.state(), Some(0)).is_err());
+}
+
+#[test]
+fn edits_teach_the_glossary_and_can_be_undone() {
+    let (_app, p) = Probe::new();
+    let (seg, domain) = {
+        let st = p.app.state::<AppState>();
+        let db = st.db.lock().unwrap();
+        db.conn.execute("UPDATE segments SET text_final='我们用酷伯内特斯部署'", []).unwrap();
+        (db.segments(ID).unwrap()[0].id, db.domains().unwrap()[0].0.clone())
+    };
+    let edit = |text: &'static str| p.returns("edit_segment", move |h| c::edit_segment(h.state(), seg, text.into())).unwrap();
+    let got = serde_json::to_value(edit("我们用Kubernetes部署")).unwrap();
+    assert_eq!((got["from"].as_str(), got["to"].as_str()), (Some("酷伯内特斯"), Some("Kubernetes")));
+    let d = domain.clone();
+    let learned =
+        p.returns("glossary_learn", move |h| c::glossary_learn(h.state(), ID.into(), d, "酷伯内特斯".into(), "新词K8X".into())).unwrap();
+    let origin = c::term_origin(p.app.state(), domain.clone()).unwrap();
+    assert_eq!(origin.values().next().unwrap().0, ID);
+    c::glossary_unlearn(p.app.state(), domain.clone(), learned).unwrap();
+    assert!(c::term_origin(p.app.state(), domain).unwrap().is_empty());
+    // Switched off: no question.
+    p.app.state::<AppState>().db.lock().unwrap().set_setting("glossary_learn", "0").unwrap();
+    assert!(edit("我们用酷伯内特斯部署").is_none());
+}
+
+#[test]
+fn push_refuses_local_only_and_keeps_secrets_out_of_the_database() {
+    let (_app, p) = Probe::new();
+    let hook = "https://open.feishu.cn/open-apis/bot/v2/hook/secret-token-1";
+    p.returns("push_save_webhook", move |h| {
+        pu::push_save_webhook(h.state(), "feishu".into(), "组群".into(), hook.into(), "sign-secret".into())
+    })
+    .unwrap();
+    assert!(keychain::get("push:feishu").unwrap().unwrap().contains("secret-token-1"));
+    let shown = pu::push_targets(p.app.state()).to_string();
+    assert!(shown.contains("组群") && !shown.contains("secret-token") && !shown.contains("sign-secret"));
+    let st = p.app.state::<AppState>();
+    let stored = st.setting("push_feishu").or(st.setting("push:feishu")).unwrap();
+    assert!(!stored.contains("secret"));
+    // Local only: no preview, no send, no log entry.
+    assert!(pu::push_preview(p.app.state(), ID.into()).unwrap_err().starts_with("local_only"));
+    let sent = p.returns("push_send", |h| tauri::async_runtime::block_on(pu::push_send(h.state(), ID.into(), "feishu".into(), vec![])));
+    assert!(sent.unwrap_err().starts_with("local_only"));
+    assert!(pu::push_history(p.app.state(), ID.into()).unwrap().is_empty());
+    // Allowed, but the text differs from what was confirmed: not sent either.
+    {
+        let db = st.db.lock().unwrap();
+        let mut m = db.get_meeting(ID).unwrap().unwrap();
+        m.cloud_policy = CloudPolicy::AllowCloud;
+        db.update_meeting(&m).unwrap();
+    }
+    let sent =
+        p.returns("push_send", |h| tauri::async_runtime::block_on(pu::push_send(h.state(), ID.into(), "feishu".into(), vec!["old".into()])));
+    assert!(sent.unwrap_err().starts_with("changed"));
+    assert!(pu::push_history(p.app.state(), ID.into()).unwrap().is_empty());
+    pu::push_remove(p.app.state(), "feishu".into()).unwrap();
+    assert!(keychain::get("push:feishu").unwrap().is_none());
 }

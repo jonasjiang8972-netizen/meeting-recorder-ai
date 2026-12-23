@@ -250,6 +250,12 @@ impl Models {
         single_speaker_with(&self.emb, &self.emb_path, samples)
     }
 
+    /// Voiceprint of one speaker from stretches of their speech; None when
+    /// there is less than `MIN_VOICE_SECS` of it.
+    pub fn voice(&self, clips: &[&[f32]]) -> Option<Vec<f32>> {
+        voice_with(&self.emb, clips)
+    }
+
     pub fn gender(&self, buf: &[f32]) -> Option<&'static str> {
         self.tagger.as_ref().and_then(|t| tag_gender(t, buf))
     }
@@ -257,6 +263,43 @@ impl Models {
     pub fn has_tagger(&self) -> bool {
         self.tagger.is_some()
     }
+}
+
+/// Speech needed for a voiceprint; shorter samples match poorly.
+pub const MIN_VOICE_SECS: usize = 4;
+const VOICE_WINDOW: usize = 3 * SR as usize;
+
+/// `Models::voice` without loading the diarization models.
+pub fn voice(models_dir: &std::path::Path, threads: i32, clips: &[&[f32]]) -> anyhow::Result<Option<Vec<f32>>> {
+    let Some(emb) = embedding_file(models_dir) else { anyhow::bail!("embedding model missing") };
+    Ok(voice_with(&new_extractor(&emb, threads)?, clips))
+}
+
+/// Mean of the normalised embeddings of up to 20 windows of 3 s, spread over
+/// all the speech, so one noisy stretch does not decide.
+fn voice_with(ex: &sherpa_onnx::SpeakerEmbeddingExtractor, clips: &[&[f32]]) -> Option<Vec<f32>> {
+    // Very short clips are mostly overlap and breath.
+    let speech: Vec<f32> = clips.iter().filter(|c| c.len() >= SR as usize / 2).flat_map(|c| c.iter().copied()).collect();
+    if speech.len() < MIN_VOICE_SECS * SR as usize {
+        return None;
+    }
+    let all: Vec<&[f32]> = speech.chunks(VOICE_WINDOW).filter(|w| w.len() * 2 >= VOICE_WINDOW).collect();
+    let n = all.len().min(20);
+    let mut sum: Vec<f32> = Vec::new();
+    for w in (0..n).map(|k| all[k * all.len() / n]) {
+        let st = ex.create_stream()?;
+        st.accept_waveform(SR as i32, w);
+        st.input_finished();
+        if !ex.is_ready(&st) {
+            continue;
+        }
+        let e = ex.compute(&st)?;
+        let len = e.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-9);
+        sum.resize(e.len(), 0.0);
+        sum.iter_mut().zip(&e).for_each(|(s, x)| *s += x / len);
+    }
+    let len = sum.iter().map(|x| x * x).sum::<f32>().sqrt();
+    (len > 1e-6).then(|| sum.iter().map(|x| x / len).collect())
 }
 
 fn new_extractor(emb: &std::path::Path, threads: i32) -> anyhow::Result<sherpa_onnx::SpeakerEmbeddingExtractor> {
