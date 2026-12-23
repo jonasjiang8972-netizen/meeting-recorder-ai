@@ -352,7 +352,7 @@ fn spawn_asr_thread(
                 if !rx.is_empty() && rx.len() % 5 == 0 {
                     emit(RecEvent::AsrBacklog { track: kind, pending: rx.len() });
                 }
-                transcribe_one(&hub, &db, &meeting_id, kind, locked.as_deref(), start_ms, end_ms, &samples, &emit);
+                transcribe_one(&hub, &db, &meeting_id, kind, locked.as_deref(), None, start_ms, end_ms, &samples, &emit);
             }
         })
         .expect("spawn asr thread")
@@ -365,6 +365,7 @@ fn transcribe_one(
     meeting_id: &str,
     kind: TrackKind,
     locked: Option<&str>,
+    speaker: Option<&str>,
     start_ms: i64,
     end_ms: i64,
     samples: &[f32],
@@ -377,7 +378,7 @@ fn transcribe_one(
                 meeting_id: meeting_id.to_string(),
                 line_no: 0,
                 track_kind: kind,
-                speaker_id: None,
+                speaker_id: speaker.map(str::to_string),
                 start_ms,
                 end_ms,
                 lang: r.lang,
@@ -395,8 +396,7 @@ fn transcribe_one(
     }
 }
 
-/// Transcribes a WAV from `from_ms` on: crash recovery (F-05) and WAV
-/// import. Returns the number of segments added.
+/// Transcribes a WAV from `from_ms` on (crash recovery, F-05). Returns the number of segments added.
 #[allow(clippy::too_many_arguments)]
 pub fn transcribe_wav(
     hub: &AsrHub,
@@ -408,14 +408,33 @@ pub fn transcribe_wav(
     locked: Option<&str>,
     emit: &Emit,
 ) -> Result<usize> {
-    let samples = mra_asr::read_wav_16k(path)?;
-    let skip = (from_ms.max(0) as usize * SR as usize / 1000).min(samples.len());
-    let chunks = mra_asr::vad_segments(hub, &samples[skip..])?;
-    let offset = from_ms.max(0);
-    for c in &chunks {
-        transcribe_one(hub, db, meeting_id, kind, locked, offset + c.start_ms, offset + c.end_ms, &c.samples, emit);
-    }
-    Ok(chunks.len())
+    let mut n = 0;
+    transcribe_file(hub, db, meeting_id, kind, path, from_ms, locked, None, emit, &mut |_| {
+        n += 1;
+        true
+    })?;
+    Ok(n)
+}
+
+/// `transcribe_wav` with a fixed speaker label and progress: `on` gets the
+/// share of the file done after each sentence; returning false stops.
+#[allow(clippy::too_many_arguments)]
+pub fn transcribe_file(
+    hub: &AsrHub,
+    db: &Mutex<Db>,
+    meeting_id: &str,
+    kind: TrackKind,
+    path: &Path,
+    from_ms: i64,
+    locked: Option<&str>,
+    speaker: Option<&str>,
+    emit: &Emit,
+    on: &mut dyn FnMut(f32) -> bool,
+) -> Result<()> {
+    mra_asr::vad_file(hub, path, from_ms, &mut |c, done| {
+        transcribe_one(hub, db, meeting_id, kind, locked, speaker, c.start_ms, c.end_ms, &c.samples, emit);
+        on(done)
+    })
 }
 
 /// Length of a saved track, from its WAV header; None if unreadable.

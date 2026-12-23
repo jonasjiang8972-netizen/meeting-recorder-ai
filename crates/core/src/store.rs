@@ -192,6 +192,26 @@ pub fn rename_speaker(db: &Db, id: &str, old: &str, new: &str) -> Result<()> {
     Ok(())
 }
 
+/// Merges speaker `from` into `into` (one person split in two, F-15): the
+/// transcript lines move over and talk times add up.
+pub fn merge_speakers(db: &Db, id: &str, from: &str, into: &str) -> Result<()> {
+    anyhow::ensure!(from != into, "pick two different speakers");
+    let all = speakers(db, id)?;
+    let find = |n: &str| all.iter().find(|s| s.name == n).ok_or_else(|| anyhow::anyhow!("speaker not found: {n}"));
+    let (a, b) = (find(from)?, find(into)?);
+    let tx = db.conn.unchecked_transaction()?;
+    tx.execute("UPDATE segments SET speaker_id=?3 WHERE meeting_id=?1 AND speaker_id=?2", params![id, from, into])?;
+    tx.execute(
+        "UPDATE web_speakers SET talk_ms=talk_ms+?4 WHERE meeting_id=?1 AND track=?2 AND idx=?3",
+        params![id, b.track, b.idx, a.talk_ms],
+    )?;
+    for t in ["web_speakers", "speaker_matches"] {
+        tx.execute(&format!("DELETE FROM {t} WHERE meeting_id=?1 AND track=?2 AND idx=?3"), params![id, a.track, a.idx])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Sets or clears ("") a speaker's voice label by hand.
 pub fn set_speaker_gender(db: &Db, id: &str, name: &str, gender: &str) -> Result<()> {
     anyhow::ensure!(matches!(gender, "" | "male" | "female"), "gender must be male, female or empty");
@@ -501,6 +521,24 @@ mod tests {
         set_speaker_gender(&d, &m.id, "王经理", "").unwrap();
         assert_eq!(speakers(&d, &m.id).unwrap()[0].gender, "");
         assert!(set_speaker_gender(&d, &m.id, "王经理", "x").is_err());
+    }
+
+    #[test]
+    fn merging_speakers_moves_lines_and_adds_talk_time() {
+        let mut d = db();
+        let m = with_lines(&mut d);
+        let segs = d.segments(&m.id).unwrap();
+        let mk = |idx: i64, talk_ms| Speaker { track: "system".into(), idx, name: format!("对方{}", idx + 1), gender: String::new(), pitch_hz: None, talk_ms };
+        save_speakers(&d, &m.id, "system", &[mk(0, 3000), mk(1, 2000)]).unwrap();
+        for (s, n) in segs.iter().zip(["对方1", "对方2"]) {
+            set_segment_speaker(&d, s.id, Some(n)).unwrap();
+        }
+        assert!(merge_speakers(&d, &m.id, "对方1", "对方1").is_err());
+        assert!(merge_speakers(&d, &m.id, "对方9", "对方1").is_err());
+        merge_speakers(&d, &m.id, "对方2", "对方1").unwrap();
+        assert!(d.segments(&m.id).unwrap().iter().all(|s| s.speaker_id.as_deref() == Some("对方1")));
+        let left = speakers(&d, &m.id).unwrap();
+        assert_eq!((left.len(), left[0].talk_ms), (1, 5000));
     }
 
     #[test]

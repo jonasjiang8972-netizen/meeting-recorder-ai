@@ -5,6 +5,7 @@ import { pct, useDownloads } from "../components/useDownloads";
 import { x } from "../api2";
 import { useTx } from "../strings";
 import UpdateCard from "../components/UpdateCard";
+import { CleanupCard, LocalModelCard, PushSettings, VoicesCard } from "../components/V1Settings";
 
 // Where to get a key and read each provider's data policy (F-30, PRD 7).
 const LINKS: Record<string, { key: string; policy: string }> = {
@@ -98,7 +99,11 @@ export default function SettingsPage({ info, onInfoChange }: { info: AppInfo | n
 
       <Providers />
       <LangPacks info={info} onInfoChange={onInfoChange} />
+      <LocalModelCard />
       <SpeakerModels />
+      <VoicesCard />
+      <PushSettings />
+      <CleanupCard />
     </div>
   );
 }

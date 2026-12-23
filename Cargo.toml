@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/asr", "src-tauri"]
+members = ["crates/core", "crates/asr", "crates/local-llm", "crates/media", "crates/pdf", "src-tauri"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 license = "UNLICENSED"
 

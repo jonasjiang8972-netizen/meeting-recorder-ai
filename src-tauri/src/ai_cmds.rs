@@ -782,14 +782,34 @@ pub fn speakers_get(state: State<AppState>, id: String) -> CmdResult<Vec<store::
 pub fn speaker_rename(state: State<AppState>, id: String, old: String, new: String) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     // Speakers without a diarization row (e.g. "我") are renamed in the transcript only.
-    if store::speakers(&db, &id).map_err(err)?.iter().any(|s| s.name == old) {
-        store::rename_speaker(&db, &id, &old, &new).map_err(err)
+    if let Some(s) = store::speakers(&db, &id).map_err(err)?.into_iter().find(|s| s.name == old) {
+        store::rename_speaker(&db, &id, &old, &new).map_err(err)?;
+        // Named by hand now; the stored voice itself is not touched.
+        mra_core::voiceprint::clear_match(&db, &id, &s.track, s.idx).map_err(err)
     } else {
         db.conn
             .execute("UPDATE segments SET speaker_id=?3 WHERE meeting_id=?1 AND speaker_id=?2", rusqlite::params![id, old, new.trim()])
             .map(|_| ())
             .map_err(err)
     }
+}
+
+/// Merges two speakers that are one person (F-15); talk time follows.
+#[tauri::command(async)]
+pub fn speaker_merge(state: State<AppState>, id: String, from: String, into: String) -> CmdResult<()> {
+    let ui = state.ui_lang();
+    {
+        let db = state.db.lock().unwrap();
+        store::merge_speakers(&db, &id, &from, &into).map_err(err)?;
+        let key = format!("analysis:{id}");
+        let old = db.get_setting(&key).map_err(err)?.and_then(|s| serde_json::from_str::<mra_core::analyzer::Analysis>(&s).ok());
+        if let Some(mut a) = old {
+            a.talk_time = mra_core::analyzer::analyze(&db.segments(&id).map_err(err)?, None, ui).talk_time;
+            db.set_setting(&key, &serde_json::to_string(&a).map_err(err)?).map_err(err)?;
+        }
+    }
+    crate::commands::write_archive(&state, &id);
+    Ok(())
 }
 
 #[tauri::command]

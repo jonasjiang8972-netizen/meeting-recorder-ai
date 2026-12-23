@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, AppInfo, CloudPolicy, Domain, fmtTs, Segment, TrackKind } from "../api";
 import { AiTemplate, x } from "../api2";
+import { v } from "../api3";
 import { useLang, useT } from "../i18n";
 import { useTx } from "../strings";
 
@@ -277,6 +278,7 @@ export default function RecordPage({
                 </button>
               </>
             )}
+            {recording && <button onClick={() => v.overlayOpen().catch((e) => setError(String(e)))}>{tx("overlayOpen")}</button>}
             <span className="small muted">⌘/Ctrl + Shift + R</span>
           </div>
           <div className="row">
