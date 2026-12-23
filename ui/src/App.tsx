@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, AppInfo } from "./api";
-import { Lang, LangContext, dicts } from "./i18n";
+import { Lang, LangContext, dicts, systemLang } from "./i18n";
 import RecordPage from "./pages/Record";
 import MeetingsPage from "./pages/Meetings";
 import GlossaryPage from "./pages/Glossary";
@@ -25,10 +25,7 @@ export default function App() {
   useEffect(() => {
     api.getSetting("ui_lang").then((l) => {
       if (l === "zh" || l === "ja" || l === "en") setLangState(l);
-      else {
-        const nav = navigator.language.toLowerCase();
-        setLangState(nav.startsWith("ja") ? "ja" : nav.startsWith("zh") ? "zh" : "en");
-      }
+      else setLangState(systemLang());
     });
     api.getSetting("onboarded").then((v) => setOnboarding(v !== "1"));
     refreshInfo();
