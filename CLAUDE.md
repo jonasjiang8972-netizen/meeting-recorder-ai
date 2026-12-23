@@ -5,7 +5,7 @@
 - sherpa-onnx: official crate 2.0.4, `default-features = false, features = ["static"]`. Behind a proxy that breaks the build script's TLS, pre-download the static-lib archive and set `SHERPA_ONNX_ARCHIVE_DIR`.
 - CI/release fetch the sherpa-onnx static libs in .github/actions/sherpa-libs and set `SHERPA_ONNX_LIB_DIR` (the crate's own download breaks with a partial rust-cache restore); bump its version input with the crate.
 - `AppState.db` is a non-re-entrant mutex: read settings, UI language and provider info before taking the guard, never while holding it (src-tauri/src/hang_tests.rs guards this).
-- `crates/local-llm` builds llama.cpp (cmake, and libclang for bindgen: set `LIBCLANG_PATH` if it is not found). `.cargo/config.toml` keeps Windows on the static C runtime because the sherpa-onnx libs are /MT; keep both in step.
+- `crates/local-llm` builds llama.cpp (cmake, and libclang for bindgen: set `LIBCLANG_PATH` if it is not found) into its own program. Never link it into the app: llama.cpp and sherpa-onnx's onnxruntime carry incompatible copies of std::regex and crash in one binary. For packages run `node scripts/sidecar.mjs [target]`, then `pnpm tauri build --config src-tauri/tauri.sidecar.json`; for `tauri dev`, `cargo build -p mra-local-llm` puts it next to the app.
 - Voiceprints, webhook addresses and the mail password: encrypted or in the OS keychain, never in logs, exports or command results. Pushes must refuse local-only meetings. Tests use the in-memory keychain in src-tauri/src/keychain.rs.
 - Real-model checks: `--example voiceprint` (mra-asr), `--example minutes` (mra-local-llm), ignored tests `real_import` and `search_1000`.
 - Feed Silero VAD exactly 512 samples per `accept_waveform` call; larger buffers clip speech starts.

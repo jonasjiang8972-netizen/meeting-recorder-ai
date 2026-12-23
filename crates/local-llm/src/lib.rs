@@ -1,6 +1,8 @@
-//! Runs a small GGUF model in-process with llama.cpp (architecture PRD 4.14).
-//! No local port and no network. The model is loaded for one job and freed
-//! when `LocalLlm` is dropped.
+//! Runs a small GGUF model with llama.cpp (architecture PRD 4.14). No local
+//! port and no network. The app does not link this crate: it starts the
+//! program in main.rs, because llama.cpp and the onnxruntime inside
+//! sherpa-onnx bring incompatible copies of C++ library templates and crash
+//! when linked into one binary.
 
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams};
@@ -13,7 +15,7 @@ use llama_cpp_2::token::data::LlamaTokenData;
 use llama_cpp_2::token::data_array::LlamaTokenDataArray;
 use llama_cpp_2::token::LlamaToken;
 use llama_cpp_2::{json_schema_to_grammar, send_logs_to_tracing, LogOptions};
-use mra_core::local_minutes::{LocalModel, LocalRequest};
+use mra_core::local_minutes::{cpu_supported, LocalModel, LocalRequest};
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,20 +23,6 @@ use std::sync::{Arc, OnceLock};
 
 pub const CONTEXT: u32 = 4_096;
 const BATCH: usize = 512;
-
-/// Whether this processor can run the bundled llama.cpp, which is built with
-/// AVX2 on x86. Calling it without AVX2 would crash the app.
-pub fn cpu_supported() -> bool {
-    #[cfg(target_arch = "x86_64")]
-    {
-        std::is_x86_feature_detected!("avx2")
-            && std::is_x86_feature_detected!("fma")
-            && std::is_x86_feature_detected!("f16c")
-            && std::is_x86_feature_detected!("bmi2")
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    true
-}
 
 fn backend() -> Result<&'static LlamaBackend> {
     static B: OnceLock<Option<LlamaBackend>> = OnceLock::new();

@@ -6,6 +6,7 @@
 //! limiting counts is plain code here. The model itself is behind
 //! `LocalModel`, so this is tested without one.
 
+use serde::{Deserialize, Serialize};
 use crate::chunk::make_chunks;
 use crate::llm::strip_code_fence;
 use crate::model::{ActionItem, EvidenceItem, Minutes, Segment, UiLang, OWNER_TBD};
@@ -163,6 +164,37 @@ fn only_lines(p: &mut Partial, ok: &[i64]) {
         list.iter_mut().for_each(|i| f(&mut i.evidence));
     }
     p.action_items.iter_mut().for_each(|a| f(&mut a.evidence));
+}
+
+/// Whether this processor can run the bundled llama.cpp, which is built with
+/// AVX2 on x86.
+pub fn cpu_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        std::is_x86_feature_detected!("avx2")
+            && std::is_x86_feature_detected!("fma")
+            && std::is_x86_feature_detected!("f16c")
+            && std::is_x86_feature_detected!("bmi2")
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    true
+}
+
+/// Work for the `mra-local-llm` program: one JSON line on its stdin, which
+/// then stays open; when it closes, the program quits.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Job {
+    pub ui: UiLang,
+    pub segments: Vec<Segment>,
+}
+
+/// One JSON line each on its stdout; the last is `Minutes` or `Error`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Progress(usize, usize),
+    Minutes(Minutes),
+    Error(String),
 }
 
 /// Writes minutes for a transcript. `progress(done, total)` is called per

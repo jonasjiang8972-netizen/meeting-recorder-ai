@@ -15,7 +15,6 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 mra-core = { path = "../crates/core" }
 mra-asr = { path = "../crates/asr" }
-mra-local-llm = { path = "../crates/local-llm" }
 mra-media = { path = "../crates/media" }
 mra-pdf = { path = "../crates/pdf" }
 anyhow.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "mra-local-llm"
-description = "On-device language model for offline minutes: llama.cpp linked in-process, no server, no network."
+description = "On-device language model for offline minutes: a separate program around llama.cpp, no server, no network."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -9,8 +9,6 @@ license.workspace = true
 mra-core = { path = "../core" }
 anyhow.workspace = true
 tracing.workspace = true
+serde_json.workspace = true
 # No OpenMP: its runtime is not on users' machines. Metal comes on by itself on Apple silicon.
 llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["common"] }
-
-[dev-dependencies]
-serde_json.workspace = true

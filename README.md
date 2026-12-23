@@ -23,7 +23,8 @@
 pnpm install
 cargo test --workspace     # 单元测试（不需要声卡和模型）
 pnpm tauri dev             # 启动桌面应用
-pnpm tauri build           # 打包 dmg / msi / nsis
+node scripts/sidecar.mjs    # 编译本地小模型的辅助程序
+pnpm tauri build --config src-tauri/tauri.sidecar.json   # 打包 dmg / msi / nsis
 ```
 
 `sherpa-onnx-sys` 构建时会从 GitHub Releases 下载预编译静态库。网络受限时先手动下载对应的 `sherpa-onnx-v2.0.4-<平台>-static-lib.tar.bz2`，再设置 `SHERPA_ONNX_ARCHIVE_DIR=<所在目录>`。

@@ -3048,7 +3048,7 @@ dependencies = [
 
 [[package]]
 name = "meeting-recorder-ai"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3063,7 +3063,6 @@ dependencies = [
  "lettre",
  "mra-asr",
  "mra-core",
- "mra-local-llm",
  "mra-media",
  "mra-pdf",
  "reqwest 0.12.28",
@@ -3189,7 +3188,7 @@ dependencies = [
 
 [[package]]
 name = "mra-asr"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "hound",
@@ -3201,7 +3200,7 @@ dependencies = [
 
 [[package]]
 name = "mra-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3230,7 +3229,7 @@ dependencies = [
 
 [[package]]
 name = "mra-local-llm"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "llama-cpp-2",
@@ -3241,7 +3240,7 @@ dependencies = [
 
 [[package]]
 name = "mra-media"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "hound",
@@ -3252,7 +3251,7 @@ dependencies = [
 
 [[package]]
 name = "mra-pdf"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "fontdb",

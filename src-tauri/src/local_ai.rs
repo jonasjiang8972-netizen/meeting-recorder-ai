@@ -2,16 +2,23 @@
 //!
 //! Runs after the rule-based analysis when the cloud did not write the
 //! minutes: local-only meetings, no key, or no network. One run at a time and
-//! never while recording, so live transcription keeps the machine.
+//! never while recording, so live transcription keeps the machine. The model
+//! runs in its own program (`mra-local-llm`, next to the app): see
+//! crates/local-llm/src/lib.rs for why.
 
 use crate::commands::PipelineEvent;
 use crate::models::{self, DownloadProgress, ProgressFn};
 use crate::state::AppState;
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
+use mra_core::local_minutes::{cpu_supported, Job, Reply};
+use mra_core::model::{Minutes, Segment, UiLang};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 type CmdResult<T> = Result<T, String>;
@@ -38,7 +45,7 @@ pub const MODELS: [Model; 2] = [
         id: "Qwen3.5-2B",
         file: "Qwen3.5-2B-Q4_K_M.gguf",
         repo: "unsloth/Qwen3.5-2B-GGUF",
-        sha256: "",
+        sha256: "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
         size_mb: 1_280,
         need_mb: 3_000,
     },
@@ -46,7 +53,7 @@ pub const MODELS: [Model; 2] = [
         id: "Qwen3.5-0.8B",
         file: "Qwen3.5-0.8B-Q4_K_M.gguf",
         repo: "unsloth/Qwen3.5-0.8B-GGUF",
-        sha256: "",
+        sha256: "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
         size_mb: 530,
         need_mb: 1_500,
     },
@@ -69,7 +76,7 @@ impl Model {
     }
 }
 
-/// Stops the running model within a token; set when a recording starts.
+/// Stops the running model at once; set when a recording starts.
 #[derive(Default)]
 pub struct Control {
     cancel: Mutex<Arc<AtomicBool>>,
@@ -104,7 +111,7 @@ fn enabled(state: &AppState) -> bool {
 pub fn after_processing(app: &AppHandle, id: &str) {
     let state = app.state::<AppState>();
     let models_dir = state.data_dir.join("models");
-    if !enabled(&state) || !MODELS.iter().any(|m| m.path(&models_dir).is_file()) {
+    if !enabled(&state) || !supported() || !MODELS.iter().any(|m| m.path(&models_dir).is_file()) {
         return;
     }
     let rules = matches!(state.db.lock().unwrap().latest_summary(id), Ok(Some((_, p, m, _))) if p == "local" && m == "rules");
@@ -176,12 +183,10 @@ fn write(app: &AppHandle, id: &str) -> Result<()> {
         let _ = app.emit("pipeline", PipelineEvent::progress(id, "local_minutes", done, total));
     };
     event(0, 0);
-    let minutes = {
-        let mut llm = mra_local_llm::LocalLlm::load(&model.path(&models_dir), crate::speakers::threads(), cancel)?;
-        // A recording may have started, or the meeting been deleted, meanwhile.
-        let stop = || recording() || !matches!(state.db.lock().unwrap().get_meeting(id), Ok(Some(_)));
-        mra_core::local_minutes::run(&mut llm, &segs, ui, &event, &stop)?
-    };
+    // A recording may have started, or the meeting been deleted, meanwhile.
+    let stop = || cancel.load(Ordering::Relaxed) || recording() || !matches!(state.db.lock().unwrap().get_meeting(id), Ok(Some(_)));
+    let program = program().ok_or_else(|| anyhow!("the local model program is missing"))?;
+    let minutes = ask(&program, &model.path(&models_dir), crate::speakers::threads(), ui, segs, &event, &stop)?;
     let db = state.db.lock().unwrap();
     // Cloud minutes that arrived in the meantime are better; keep them.
     if db.latest_summary(id)?.is_some_and(|s| s.3.source == "cloud") {
@@ -191,6 +196,69 @@ fn write(app: &AppHandle, id: &str) -> Result<()> {
     db.reindex_meeting(id)
 }
 
+/// The program shipped next to the app's own executable.
+fn program() -> Option<PathBuf> {
+    let p = std::env::current_exe().ok()?.with_file_name(format!("mra-local-llm{}", std::env::consts::EXE_SUFFIX));
+    p.is_file().then_some(p)
+}
+
+fn supported() -> bool {
+    cpu_supported() && program().is_some()
+}
+
+/// Ends the program however `ask` returns.
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Has the program write the minutes; `stop` is checked twice a second.
+fn ask(
+    program: &Path,
+    model: &Path,
+    threads: i32,
+    ui: UiLang,
+    segments: Vec<Segment>,
+    progress: &dyn Fn(usize, usize),
+    stop: &dyn Fn() -> bool,
+) -> Result<Minutes> {
+    let mut cmd = Command::new(program);
+    cmd.arg(model).arg(threads.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: no console flashing up.
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = Running(cmd.spawn().context("start the local model program")?);
+    let out = child.0.stdout.take().expect("piped");
+    let mut stdin = child.0.stdin.take().expect("piped");
+    // A write error means it quit already; reading says why.
+    let _ = writeln!(stdin, "{}", serde_json::to_string(&Job { ui, segments })?);
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if let Ok(r) = serde_json::from_str::<Reply>(&line) {
+                let _ = tx.send(r);
+            }
+        }
+    });
+    loop {
+        ensure!(!stop(), "cancelled");
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(Reply::Progress(done, total)) => progress(done, total),
+            Ok(Reply::Minutes(m)) => return Ok(m),
+            Ok(Reply::Error(e)) => bail!("{e}"),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => bail!("the local model program stopped: {}", child.0.wait()?),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- commands
 
 #[tauri::command(async)]
@@ -198,7 +266,7 @@ pub fn local_model_status(state: State<AppState>) -> Value {
     let dir = state.data_dir.join("models");
     json!({
         "enabled": enabled(&state),
-        "supported": mra_local_llm::cpu_supported(),
+        "supported": supported(),
         "free_mb": free_mb(),
         "models": MODELS.iter().map(|m| json!({
             "id": m.id, "size_mb": m.size_mb, "need_mb": m.need_mb, "installed": m.path(&dir).is_file(),
@@ -285,6 +353,32 @@ mod tests {
         assert!(choose(|_| true, 1_000).is_err());
         assert!(choose(|m| m.id == "Qwen3.5-2B", 2_500).is_err());
         assert!(choose(|_| false, 9_000).is_err());
+    }
+
+    /// A stand-in for the program, to test how the app handles it.
+    #[cfg(unix)]
+    fn fake(script: &str, stop: &dyn Fn() -> bool) -> (Result<Minutes>, usize) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = std::env::temp_dir().join(format!("mra-fake-{}", uuid::Uuid::new_v4()));
+        std::fs::write(&p, format!("#!/bin/sh\nread job\n{script}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let seen = std::cell::Cell::new(0);
+        let r = ask(&p, Path::new("m"), 1, UiLang::Zh, vec![], &|_, _| seen.set(seen.get() + 1), stop);
+        std::fs::remove_file(&p).unwrap();
+        (r, seen.get())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn program_answers_fails_crashes_or_is_stopped() {
+        let minutes = serde_json::to_string(&Reply::Minutes(Minutes { summary: "好".into(), ..Default::default() })).unwrap();
+        let (r, n) = fake(&format!("echo '{{\"progress\":[1,2]}}'\necho noise\necho '{minutes}'"), &|| false);
+        assert_eq!((r.unwrap().summary.as_str(), n), ("好", 1));
+        assert!(fake("echo '{\"error\":\"no model\"}'", &|| false).0.unwrap_err().to_string().contains("no model"));
+        assert!(fake("kill -SEGV $$", &|| false).0.unwrap_err().to_string().contains("stopped"));
+        let t = std::time::Instant::now();
+        assert!(fake("exec sleep 60", &|| t.elapsed().as_millis() > 300).0.is_err());
+        assert!(t.elapsed().as_secs() < 5);
     }
 
     #[test]

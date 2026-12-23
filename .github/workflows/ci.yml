@@ -55,12 +55,19 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: pnpm, cache-dependency-path: pnpm-lock.yaml }
       - run: pnpm install --frozen-lockfile
+      - run: node scripts/sidecar.mjs ${{ matrix.target }}
+      - name: The local model program starts and reports errors
+        shell: bash
+        run: |
+          out=$(echo '{"ui":"zh","segments":[]}' | src-tauri/binaries/mra-local-llm-${{ matrix.target }}* missing.gguf 2 || true)
+          echo "$out"
+          case "$out" in *'"error":"local model file missing"'*) ;; *) exit 1;; esac
       # CI has no updater signing key; release.yml builds the signed updater bundles.
       # hdiutil on macOS runners sometimes cannot eject the image it just made
       # ("Resource busy"); only that error is retried, once.
       - shell: bash
         run: |
-          build() { pnpm tauri build --target ${{ matrix.target }} --config '{"bundle":{"createUpdaterArtifacts":false}}' 2>&1 | tee build.log; }
+          build() { pnpm tauri build --target ${{ matrix.target }} --config src-tauri/tauri.sidecar.json --config '{"bundle":{"createUpdaterArtifacts":false}}' 2>&1 | tee build.log; }
           build || { grep -q "hdiutil: couldn't eject" build.log && sleep 15 && build; }
       - uses: actions/upload-artifact@v4
         with:
