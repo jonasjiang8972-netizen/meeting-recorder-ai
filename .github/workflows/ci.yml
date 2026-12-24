@@ -70,6 +70,11 @@ jobs:
         run: |
           build() { pnpm tauri build --target ${{ matrix.target }} --config src-tauri/tauri.sidecar.json --config '{"bundle":{"createUpdaterArtifacts":false}}' 2>&1 | tee build.log; }
           build || { grep -q "hdiutil: couldn't eject" build.log && sleep 15 && build; }
+      - name: A meeting that finishes while minimized leaves the window usable (issue 5)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 6
+        run: scripts/windows-archive-check.ps1 -Exe target/${{ matrix.target }}/release/meeting-recorder-ai.exe
       - uses: actions/upload-artifact@v4
         with:
           name: bundle-${{ matrix.target }}

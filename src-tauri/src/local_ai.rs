@@ -108,19 +108,23 @@ fn enabled(state: &AppState) -> bool {
 
 /// After processing: replaces rule-based minutes by the local model's, if one
 /// is installed and enabled. Problems leave the rule-based result in place.
-pub fn after_processing(app: &AppHandle, id: &str) {
+/// True if there are new minutes.
+pub fn after_processing(app: &AppHandle, id: &str) -> bool {
     let state = app.state::<AppState>();
     let models_dir = state.data_dir.join("models");
     if !enabled(&state) || !supported() || !MODELS.iter().any(|m| m.path(&models_dir).is_file()) {
-        return;
+        return false;
     }
     let rules = matches!(state.db.lock().unwrap().latest_summary(id), Ok(Some((_, p, m, _))) if p == "local" && m == "rules");
     let tried = matches!(state.db.lock().unwrap().job_status(id, JOB), Ok(Some(s)) if s == "failed");
-    if rules && !tried {
-        if let Err(e) = run(app, id) {
-            tracing::warn!("local minutes for {id} skipped: {e:#}");
-        }
+    if !rules || tried {
+        return false;
     }
+    let r = run(app, id);
+    if let Err(e) = &r {
+        tracing::warn!("local minutes for {id} skipped: {e:#}");
+    }
+    r.is_ok()
 }
 
 /// Outcome in `jobs`: "done", "failed" (not tried again by itself) or

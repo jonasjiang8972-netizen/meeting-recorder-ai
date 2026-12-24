@@ -82,7 +82,7 @@ pub fn get_setting(state: State<AppState>, key: String) -> Option<String> {
     state.setting(&key)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_setting(state: State<AppState>, key: String, value: String) -> CmdResult<()> {
     state.db.lock().unwrap().set_setting(&key, &value).map_err(err)
 }
@@ -156,7 +156,7 @@ pub struct MeetingPatch {
     domain_id: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_meeting(state: State<AppState>, id: String, patch: MeetingPatch) -> CmdResult<Meeting> {
     let db = state.db.lock().unwrap();
     let mut m = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
@@ -203,7 +203,7 @@ pub struct RecordingStatus {
     missing: Vec<TrackKind>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn recording_status(state: State<AppState>) -> Option<RecordingStatus> {
     state.recorder.lock().unwrap().as_ref().map(|r| RecordingStatus {
         meeting_id: r.meeting_id.clone(),
@@ -291,14 +291,14 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: S
     Ok(StartResult { meeting_id: meeting.id, system_error, mic_error })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_recording(state: State<AppState>) {
     if let Some(r) = state.recorder.lock().unwrap().as_ref() {
         r.pause();
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resume_recording(state: State<AppState>) {
     if let Some(r) = state.recorder.lock().unwrap().as_ref() {
         r.resume();
@@ -374,7 +374,10 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
             return;
         }
         let meeting = state.db.lock().unwrap().get_meeting(&meeting_id).ok().flatten();
-        let Some(meeting) = meeting else { return };
+        let Some(meeting) = meeting else {
+            state.processing.lock().unwrap().remove(&meeting_id);
+            return;
+        };
         let glossary = state.glossary(meeting.domain_id.as_deref());
         let client = state.llm_client();
         let redact = if state.setting("redact_enabled").as_deref() != Some("0") {
@@ -448,46 +451,68 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
                 MeetingStatus::Failed
             }
         };
-        // PRD 5.13 V2: no cloud minutes, so let the on-device model write them.
-        if matches!(status, MeetingStatus::Done | MeetingStatus::Queued) {
-            let (app3, mid) = (app.clone(), meeting_id.clone());
-            let _ = tauri::async_runtime::spawn_blocking(move || crate::local_ai::after_processing(&app3, &mid)).await;
+        let (app3, mid) = (app.clone(), meeting_id.clone());
+        let r = tauri::async_runtime::spawn_blocking(move || {
+            let state = app3.state::<AppState>();
+            // Before the local model: it takes minutes, and the transcript is ready now.
+            write_archive(&state, &mid);
+            // PRD 5.13 V2: no cloud minutes, so let the on-device model write them.
+            if matches!(status, MeetingStatus::Done | MeetingStatus::Queued) && crate::local_ai::after_processing(&app3, &mid) {
+                write_archive(&state, &mid);
+            }
+        })
+        .await;
+        if let Err(e) = r {
+            tracing::error!("archiving {meeting_id}: {e}");
         }
-        write_archive(&state, &meeting_id);
         state.processing.lock().unwrap().remove(&meeting_id);
         let _ = app.emit("pipeline", PipelineEvent { meeting_id, stage: "finished".into(), done: 1, total: 1, status: Some(status) });
     });
 }
 
+const TRANSCRIPT: &str = "transcript.txt";
+
 /// Keeps transcript.txt / minutes.md / minutes.docx / minutes.pdf next to the audio (F-41).
 pub(crate) fn write_archive(state: &AppState, meeting_id: &str) {
+    tracing::info!("archive of {meeting_id}: started");
     let ui = state.ui_lang();
     let (m, segs, minutes) = {
         let db = state.db.lock().unwrap();
-        let (Ok(Some(m)), Ok(segs)) = (db.get_meeting(meeting_id), db.segments(meeting_id)) else { return };
+        let (Ok(Some(m)), Ok(segs)) = (db.get_meeting(meeting_id), db.segments(meeting_id)) else {
+            tracing::warn!("archive of {meeting_id}: meeting not readable");
+            return;
+        };
         (m, segs, db.latest_summary(meeting_id).ok().flatten())
     };
-    let dir = std::path::Path::new(&m.folder);
-    let _ = std::fs::write(dir.join("transcript.txt"), export::transcript_text(&segs, ui));
+    let save = |name: &str, data: anyhow::Result<Vec<u8>>| {
+        let r = data.and_then(|d| Ok(std::fs::write(std::path::Path::new(&m.folder).join(name), d)?));
+        if let Err(e) = r {
+            tracing::warn!("{name} of {meeting_id}: {e:#}");
+        }
+    };
+    save(TRANSCRIPT, Ok(export::transcript_text(&segs, ui).into_bytes()));
     if let Some((_, _, _, mins)) = minutes {
-        if let Ok(md) = export::minutes_markdown(&m, &mins, ui) {
-            let _ = std::fs::write(dir.join("minutes.md"), md);
-        }
-        if let Ok(docx) = export::minutes_docx(&m, &mins, &segs, ui) {
-            let _ = std::fs::write(dir.join("minutes.docx"), docx);
-        }
-        match mra_pdf::minutes_pdf(&m, &mins, &segs, ui) {
-            Ok(pdf) => {
-                let _ = std::fs::write(dir.join("minutes.pdf"), pdf);
-            }
-            Err(e) => tracing::warn!("minutes.pdf of {meeting_id}: {e:#}"),
+        save("minutes.md", export::minutes_markdown(&m, &mins, ui).map(String::into_bytes));
+        save("minutes.docx", export::minutes_docx(&m, &mins, &segs, ui));
+        save("minutes.pdf", mra_pdf::minutes_pdf(&m, &mins, &segs, ui));
+    }
+    tracing::info!("archive of {meeting_id}: finished");
+}
+
+/// Startup: v0.2.0 froze before archiving, leaving finished meetings without files (S8).
+pub(crate) fn write_missing_archives(state: &AppState) {
+    let done = state.db.lock().unwrap().list_meetings(100_000, 0).unwrap_or_default();
+    for m in done.into_iter().filter(|m| m.status == MeetingStatus::Done) {
+        let dir = std::path::Path::new(&m.folder);
+        if dir.is_dir() && !dir.join(TRANSCRIPT).exists() && !state.is_busy(&m.id) {
+            write_archive(state, &m.id);
         }
     }
 }
 
 /// Re-runs post-processing; with `regenerate` the summary is redone (e.g.
 /// after switching the template, F-22) without re-paying for refine.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn process_meeting(app: AppHandle, state: State<AppState>, id: String, regenerate: bool) -> CmdResult<()> {
     if regenerate {
         let db = state.db.lock().unwrap();
@@ -550,7 +575,11 @@ pub fn resume_unfinished(app: &AppHandle) {
         .map(|m| m.id)
         .collect();
     let app2 = app.clone();
-    tauri::async_runtime::spawn_blocking(move || fill_missing_durations(&app2.state::<AppState>()));
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        fill_missing_durations(&state);
+        write_missing_archives(&state);
+    });
     for id in crashed {
         let app2 = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -585,17 +614,17 @@ pub fn resume_unfinished(app: &AppHandle) {
 
 // ---------------------------------------------------------------- corrections
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reject_correction(state: State<AppState>, meeting_id: String, id: i64) -> CmdResult<()> {
     pipeline::reject_correction(&state.db, &meeting_id, id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn accept_correction(state: State<AppState>, meeting_id: String, id: i64) -> CmdResult<()> {
     pipeline::accept_correction(&state.db, &meeting_id, id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reject_all_ai(state: State<AppState>, meeting_id: String) -> CmdResult<()> {
     pipeline::reject_all_llm(&state.db, &meeting_id).map_err(err)
 }
@@ -703,7 +732,7 @@ pub fn term_origin(state: State<AppState>, domain_id: String) -> CmdResult<std::
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_action_done(state: State<AppState>, meeting_id: String, index: usize, done: bool) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     let (_, provider, model, mut m) = db.latest_summary(&meeting_id).map_err(err)?.ok_or("no minutes")?;
@@ -796,7 +825,7 @@ pub fn list_domains(state: State<AppState>) -> CmdResult<Vec<DomainView>> {
         .collect())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_domain(state: State<AppState>, name: String) -> CmdResult<String> {
     let id = format!("user_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     state.db.lock().unwrap().upsert_domain(&id, &name, &name, false).map_err(err)?;
@@ -816,7 +845,7 @@ pub fn import_terms_file(state: State<AppState>, domain_id: String, path: String
     state.db.lock().unwrap().insert_terms(&terms).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_term(state: State<AppState>, term: Term) -> CmdResult<()> {
     let mut t = term;
     if t.id.is_empty() {
@@ -825,7 +854,7 @@ pub fn save_term(state: State<AppState>, term: Term) -> CmdResult<()> {
     state.db.lock().unwrap().insert_terms(&[t]).map(|_| ()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_term(state: State<AppState>, id: String) -> CmdResult<()> {
     state.db.lock().unwrap().delete_term(&id).map_err(err)
 }

@@ -285,7 +285,7 @@ fn date_of(ms: i64) -> String {
 }
 
 /// Hand edits to the action items (edit, tick done, add, remove).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_put_actions(state: State<AppState>, id: String, items: Vec<ActionItem>) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     let cur = ai::sections(&db, &id).map_err(err)?.into_iter().find(|s| s.section == "actions");
@@ -440,7 +440,7 @@ pub fn ai_prices(state: State<AppState>) -> CmdResult<Value> {
     }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn ai_set_prices(state: State<AppState>, prices: BTreeMap<String, Price>, confirm_over: BTreeMap<String, f64>, auto: bool) -> CmdResult<()> {
     if confirm_over.values().any(|v| !v.is_finite() || *v < 0.0) {
         return Err("invalid confirmation amount".into());
@@ -778,7 +778,7 @@ pub fn speakers_get(state: State<AppState>, id: String) -> CmdResult<Vec<store::
     store::speakers(&state.db.lock().unwrap(), &id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn speaker_rename(state: State<AppState>, id: String, old: String, new: String) -> CmdResult<()> {
     let db = state.db.lock().unwrap();
     // Speakers without a diarization row (e.g. "我") are renamed in the transcript only.
@@ -812,7 +812,7 @@ pub fn speaker_merge(state: State<AppState>, id: String, from: String, into: Str
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn speaker_set_gender(state: State<AppState>, id: String, name: String, gender: String) -> CmdResult<()> {
     store::set_speaker_gender(&state.db.lock().unwrap(), &id, &name, &gender).map_err(err)
 }
@@ -824,7 +824,7 @@ pub fn tags_all(state: State<AppState>) -> CmdResult<Vec<(String, usize)>> {
     store::all_tags(&state.db.lock().unwrap()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn tags_set(state: State<AppState>, id: String, tags: Vec<String>) -> CmdResult<Vec<String>> {
     store::set_tags(&state.db.lock().unwrap(), &id, &tags).map_err(err)
 }
