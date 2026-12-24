@@ -4,6 +4,14 @@
 [Releases](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/releases)。
 应用内更新只替换程序本身，会议、录音、词库、设置都保存在用户数据目录，不受影响；数据库结构升级前会自动备份到 `backups/`。
 
+## [未发布]
+
+结束录音后最小化卡死的补充修复（PRD 5.12 S8–S10，[issue #5](https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/issues/5)）。死锁本身已在 0.2.1 修复。
+
+- 会议处理完成后立即保存逐字稿文件，不再等本地小模型写完纪要；以前已完成但缺少 transcript.txt 的会议，启动时自动补写
+- 所有读写数据库的操作都在后台执行，后台忙时窗口不再短暂未响应
+- 在本机数据目录的 `logs/app.log` 保存运行日志，记录归档和窗口恢复的时间；不含会议内容，不上传
+
 ## [0.3.0] - 2026-12-23
 
 V1 功能（PRD 5.13）。

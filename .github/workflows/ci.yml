@@ -70,7 +70,23 @@ jobs:
         run: |
           build() { pnpm tauri build --target ${{ matrix.target }} --config src-tauri/tauri.sidecar.json --config '{"bundle":{"createUpdaterArtifacts":false}}' 2>&1 | tee build.log; }
           build || { grep -q "hdiutil: couldn't eject" build.log && sleep 15 && build; }
+      - name: A meeting that finishes while minimized leaves the window usable (issue 5)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/windows-archive-check.ps1 -Exe target/${{ matrix.target }}/release/meeting-recorder-ai.exe
+      # TEMPORARY: the same check must fail with v0.2.0.
+      - name: v0.2.0 comparison
+        if: runner.os == 'Windows'
+        shell: pwsh
+        continue-on-error: true
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v0.2.0 -p "*setup.exe" -D old
+          Start-Process -Wait (Get-ChildItem old/*.exe)[0].FullName -ArgumentList "/S"
+          $exe = Get-ChildItem "$env:LOCALAPPDATA/Meeting Recorder AI/*.exe" | Where-Object Name -NotLike "unins*"
+          scripts/windows-archive-check.ps1 -Exe $exe[0].FullName
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: bundle-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/bundle/

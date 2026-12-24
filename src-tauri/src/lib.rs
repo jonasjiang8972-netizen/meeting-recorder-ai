@@ -10,6 +10,7 @@ mod import;
 mod keychain;
 mod live;
 mod local_ai;
+mod logfile;
 mod speakers;
 mod models;
 mod overlay;
@@ -24,10 +25,6 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .init();
-
     // Global shortcut (F-01): Cmd/Ctrl + Shift + R toggles recording.
     #[cfg(target_os = "macos")]
     let toggle = Shortcut::new(Some(Modifiers::SHIFT | Modifiers::SUPER), Code::KeyR);
@@ -49,8 +46,11 @@ pub fn run() {
                 })
                 .build(),
         )
+        .on_window_event(logfile::window_event)
         .setup(move |app| {
             let data_dir = app.path().app_data_dir()?;
+            logfile::init(&data_dir);
+            tracing::info!("version {} started", app.package_info().version);
             let state = state::AppState::init(data_dir)?;
             app.manage(state);
             tray::setup(app.handle())?;

@@ -154,6 +154,46 @@ fn zero_duration_is_filled_from_the_audio() {
     assert_eq!(st.db.lock().unwrap().get_meeting(ID).unwrap().unwrap().duration_ms, 2_500);
 }
 
+/// v0.2.0 left finished meetings without files (issue #5).
+#[test]
+fn missing_archives_are_written_at_startup() {
+    let (_app, p) = Probe::new();
+    let st = p.app.state::<AppState>();
+    let folder = p.dir.join("meetings").join(ID);
+    let file = folder.join("transcript.txt");
+    // Still being processed: left to the pipeline.
+    st.processing.lock().unwrap().insert(ID.into());
+    p.returns("busy", |h| c::write_missing_archives(&h.state::<AppState>()));
+    assert!(!file.exists());
+    st.processing.lock().unwrap().clear();
+    p.returns("write_missing_archives", |h| c::write_missing_archives(&h.state::<AppState>()));
+    assert!(std::fs::read_to_string(&file).unwrap().contains("你好"));
+    // Files that exist are left alone, and deleted folders do not come back.
+    std::fs::write(&file, "mine").unwrap();
+    c::write_missing_archives(&st);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+    std::fs::remove_dir_all(&folder).unwrap();
+    c::write_missing_archives(&st);
+    assert!(!folder.exists());
+}
+
+/// Plain sync commands run on the window's thread, where waiting for a lock
+/// freezes the window (S9).
+#[test]
+fn commands_with_state_run_off_the_window_thread() {
+    for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+        let path = f.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") || path.ends_with("hang_tests.rs") {
+            continue;
+        }
+        let src = std::fs::read_to_string(&path).unwrap();
+        for item in src.split("#[tauri::command]").skip(1) {
+            let sig = item.split('{').next().unwrap();
+            assert!(sig.contains("async fn") || !sig.contains("State<"), "use #[tauri::command(async)] in {}:{sig}", path.display());
+        }
+    }
+}
+
 fn silent_wav(path: &std::path::Path) {
     let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
     let mut w = hound::WavWriter::create(path, spec).unwrap();
