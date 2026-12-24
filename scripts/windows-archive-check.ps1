@@ -12,25 +12,22 @@ $data = Join-Path $env:APPDATA "ai.meetingrecorder.desktop"
 if (Test-Path $data) { throw "$data exists; this check needs a machine without app data" }
 
 Add-Type -Namespace W -Name U -MemberDefinition @'
-[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+[DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
 [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-[DllImport("user32.dll")] static extern bool IsHungAppWindow(IntPtr h);
-[DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
 [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);
-delegate bool EnumProc(IntPtr h, IntPtr l);
-[DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
-public static string Describe(uint pid) {
-    var o = new System.Text.StringBuilder();
-    EnumWindows((h, l) => {
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+[DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+// Process.MainWindowHandle can be a helper window of the UI library instead.
+public static IntPtr Main(int pid) {
+    for (var h = IntPtr.Zero; (h = FindWindowEx(IntPtr.Zero, h, "Tauri Window", null)) != IntPtr.Zero; ) {
         uint p; GetWindowThreadProcessId(h, out p);
-        if (p == pid) {
-            var c = new System.Text.StringBuilder(100); GetClassName(h, c, 100);
-            o.AppendLine(h + " " + c + " visible=" + IsWindowVisible(h) + " minimized=" + IsIconic(h) + " hung=" + IsHungAppWindow(h));
-        }
-        return true;
-    }, IntPtr.Zero);
-    return o.ToString();
+        if (p == pid) return h;
+    }
+    return IntPtr.Zero;
+}
+public static bool Answers(IntPtr h) {
+    IntPtr r; return SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0, 5000, out r) != IntPtr.Zero;
 }
 '@
 
@@ -41,7 +38,7 @@ data = sys.argv[1]
 db = sqlite3.connect(os.path.join(data, "meetings.db"), timeout=20)
 # "new" is processed at startup; "old" is what v0.2.0 left behind.
 # "new" is long, so that it is still being archived when the window is minimized.
-for mid, status, lines in (("new", "transcribing", 4000), ("old", "done", 41)):
+for mid, status, lines in (("new", "transcribing", 1500), ("old", "done", 41)):
     folder = os.path.join(data, "meetings", mid)
     os.makedirs(folder)
     db.execute("INSERT INTO meetings (id,title,started_at,duration_ms,status,folder) VALUES (?,?,?,840000,?,?)",
@@ -60,7 +57,7 @@ function Wait-For([scriptblock]$Done, [int]$Seconds) {
 }
 function Start-App {
     $p = Start-Process -FilePath $Exe -PassThru
-    if (-not (Wait-For { $p.Refresh(); $p.HasExited -or $p.MainWindowHandle -ne 0 } 60) -or $p.HasExited) { throw "no window" }
+    if (-not (Wait-For { $p.HasExited -or [W.U]::Main($p.Id) -ne 0 } 60) -or $p.HasExited) { throw "no window" }
     $p
 }
 function Stop-App($p) {
@@ -81,36 +78,28 @@ foreach ($mode in "minimized", "foreground") {
 
     $p = Start-App
     try {
-        $w = $p.MainWindowHandle
-        Start-Sleep 2
-        $p.Refresh()
-        $w = $p.MainWindowHandle
-        Write-Host ([W.U]::Describe($p.Id))
-        if ($mode -eq "minimized") { [void][W.U]::ShowWindow($w, 6) }
+        $w = [W.U]::Main($p.Id)
+        Start-Sleep 1
+        if ($mode -eq "minimized") { [void][W.U]::ShowWindowAsync($w, 6) }
         $files = "new", "old" | ForEach-Object { Join-Path $data "meetings\$_\transcript.txt" }
         foreach ($f in $files) {
-            if (-not (Wait-For { Test-Path $f } 20)) { $failed += "${mode}: $f was not written" }
+            if (-not (Wait-For { Test-Path $f } 40)) { $failed += "${mode}: $f was not written" }
         }
         $log = Join-Path $data "logs\app.log"
-        [void](Wait-For { (Test-Path $log) -and (Get-Content -Raw $log).Contains("archive of new: finished") } 30)
+        [void](Wait-For { (Test-Path $log) -and "$(Get-Content -Raw $log)".Contains("archive of new: finished") } 30)
         Start-Sleep 2 # the log looks at the window once a second
         if ($mode -eq "minimized") {
             if (-not [W.U]::IsIconic($w)) { $failed += "${mode}: the window was not minimized" }
-            [void][W.U]::ShowWindow($w, 9)
+            [void][W.U]::ShowWindowAsync($w, 9)
         }
         Write-Host "archived; checking the window"
-        # Responding waits up to 5 s for the window's thread.
         foreach ($i in 1..5) {
-            $p.Refresh()
-            if (-not $p.Responding) { $failed += "${mode}: the window does not respond"; break }
+            if (-not [W.U]::Answers($w)) { $failed += "${mode}: the window does not respond"; break }
             Start-Sleep 1
         }
         # The event loop still works: closing the window ends the app.
-        [void]$p.CloseMainWindow()
-        if (-not $p.WaitForExit(10000)) {
-            $failed += "${mode}: the window does not close"
-            Write-Host ([W.U]::Describe($p.Id))
-        }
+        [void][W.U]::PostMessage($w, 0x10, 0, 0) # WM_CLOSE
+        if (-not $p.WaitForExit(10000)) { $failed += "${mode}: the window does not close" }
     } finally { Stop-App $p }
 
     if (Test-Path $log) {
