@@ -3,9 +3,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use tauri::{Window, WindowEvent};
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::EnvFilter;
 
@@ -34,17 +32,35 @@ pub fn init(data_dir: &Path) {
     }
 }
 
-/// Logs when the main window is minimized and restored, which on Windows comes
-/// as a resize (the size itself is the web view's and stays the same).
-pub fn window_event(window: &Window, event: &WindowEvent) {
-    static MINIMIZED: AtomicBool = AtomicBool::new(false);
-    if !matches!(event, WindowEvent::Resized(_)) || window.label() != "main" {
-        return;
+/// Logs when the main window is minimized, restored, stops responding and
+/// responds again. A thread of its own looks once a second and never waits for
+/// the window, so it also works while the window hangs.
+#[cfg(windows)]
+pub fn watch_window(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn IsIconic(hwnd: isize) -> i32;
+        fn IsHungAppWindow(hwnd: isize) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
     }
-    let now = window.is_minimized().unwrap_or(false);
-    if MINIMIZED.swap(now, Ordering::Relaxed) != now {
-        tracing::info!("window {}", if now { "minimized" } else { "restored" });
-    }
+    let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) else { return };
+    let hwnd = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let (mut minimized, mut hung) = (false, false);
+        // SAFETY: these take any handle value and only read window state.
+        while unsafe { IsWindow(hwnd) } != 0 {
+            let now = unsafe { (IsIconic(hwnd) != 0, IsHungAppWindow(hwnd) != 0) };
+            if now.0 != minimized {
+                tracing::info!("window {}", if now.0 { "minimized" } else { "restored" });
+            }
+            if now.1 != hung {
+                tracing::warn!("window {}", if now.1 { "stopped responding" } else { "responds again" });
+            }
+            (minimized, hung) = now;
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    });
 }
 
 #[cfg(test)]

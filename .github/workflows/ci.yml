@@ -73,20 +73,35 @@ jobs:
       - name: A meeting that finishes while minimized leaves the window usable (issue 5)
         if: runner.os == 'Windows'
         shell: pwsh
+        timeout-minutes: 6
         run: scripts/windows-archive-check.ps1 -Exe target/${{ matrix.target }}/release/meeting-recorder-ai.exe
-      # TEMPORARY: the same check must fail with v0.2.0.
-      - name: v0.2.0 comparison
-        if: runner.os == 'Windows' && !cancelled()
-        shell: pwsh
-        continue-on-error: true
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          gh release download v0.2.0 -p "*setup.exe" -D old
-          Start-Process -Wait (Get-ChildItem old/*.exe)[0].FullName -ArgumentList "/S"
-          $exe = Get-ChildItem "$env:LOCALAPPDATA/Meeting Recorder AI/*.exe" | Where-Object Name -NotLike "unins*"
-          scripts/windows-archive-check.ps1 -Exe $exe[0].FullName
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: bundle-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/bundle/
+
+  # TEMPORARY: the check on v0.2.0 and on earlier builds of this branch.
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        from: [v0.2.0, "51541103453", "51543055046"]
+    runs-on: windows-latest
+    permissions: { contents: read, actions: read }
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        timeout-minutes: 8
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if ("${{ matrix.from }}" -like "v*") { gh release download ${{ matrix.from }} -p "*setup.exe" -D old }
+          else { gh run download ${{ matrix.from }} -n bundle-x86_64-pc-windows-msvc -D old }
+          $setup = (Get-ChildItem -Recurse old -Filter *setup.exe)[0].FullName
+          Write-Host "installing $setup"
+          $i = Start-Process -PassThru $setup -ArgumentList "/S"
+          if (-not $i.WaitForExit(120000)) { Write-Host "installer still running" }
+          Get-ChildItem "$env:LOCALAPPDATA/Meeting Recorder AI" | Out-Host
+          $exe = Get-ChildItem "$env:LOCALAPPDATA/Meeting Recorder AI/meeting-recorder-ai.exe"
+          scripts/windows-archive-check.ps1 -Exe $exe.FullName

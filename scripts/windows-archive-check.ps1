@@ -45,12 +45,13 @@ function Start-App {
     $p
 }
 function Stop-App($p) {
-    if (-not $p.HasExited) { $p.Kill($true); $p.WaitForExit() }
+    if (-not $p.HasExited) { $p.Kill($true); [void]$p.WaitForExit(10000) }
     Start-Sleep 2 # WebView2 lets go of its files
 }
 
 $failed = @()
 foreach ($mode in "minimized", "foreground") {
+    Write-Host "$mode window..."
     $p = Start-App
     try {
         if (-not (Wait-For { Test-Path (Join-Path $data "meetings.db") } 30)) { throw "no database" }
@@ -67,11 +68,12 @@ foreach ($mode in "minimized", "foreground") {
         foreach ($f in $files) {
             if (-not (Wait-For { Test-Path $f } 20)) { $failed += "${mode}: $f was not written" }
         }
-        Start-Sleep 3
+        Start-Sleep 3 # the log looks at the window once a second
         if ($mode -eq "minimized") {
             if (-not [W.U]::IsIconic($w)) { $failed += "${mode}: the window was not minimized" }
             [void][W.U]::ShowWindow($w, 9)
         }
+        Write-Host "archived; checking the window"
         # Responding waits up to 5 s for the window's thread.
         foreach ($i in 1..5) {
             $p.Refresh()

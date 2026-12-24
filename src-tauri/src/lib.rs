@@ -46,13 +46,14 @@ pub fn run() {
                 })
                 .build(),
         )
-        .on_window_event(logfile::window_event)
         .setup(move |app| {
             let data_dir = app.path().app_data_dir()?;
             logfile::init(&data_dir);
             tracing::info!("version {} started", app.package_info().version);
             let state = state::AppState::init(data_dir)?;
             app.manage(state);
+            #[cfg(windows)]
+            logfile::watch_window(app.handle());
             tray::setup(app.handle())?;
             if let Err(e) = app.global_shortcut().register(toggle) {
                 tracing::warn!("global shortcut unavailable: {e}");
