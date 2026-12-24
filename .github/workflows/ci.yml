@@ -76,33 +76,6 @@ jobs:
         timeout-minutes: 6
         run: scripts/windows-archive-check.ps1 -Exe target/${{ matrix.target }}/release/meeting-recorder-ai.exe
       - uses: actions/upload-artifact@v4
-        if: always()
         with:
           name: bundle-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/bundle/
-
-  # TEMPORARY: the check on v0.2.0 and on earlier builds of this branch.
-  compare:
-    strategy:
-      fail-fast: false
-      matrix:
-        from: [v0.2.0, "51541103453"]
-        attempt: [1, 2]
-    runs-on: windows-latest
-    permissions: { contents: read, actions: read }
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@v4
-      - shell: pwsh
-        timeout-minutes: 8
-        env: { GH_TOKEN: "${{ github.token }}" }
-        run: |
-          if ("${{ matrix.from }}" -like "v*") { gh release download ${{ matrix.from }} -p "*setup.exe" -D old }
-          else { gh run download ${{ matrix.from }} -n bundle-x86_64-pc-windows-msvc -D old }
-          $setup = (Get-ChildItem -Recurse old -Filter *setup.exe)[0].FullName
-          Write-Host "installing $setup"
-          $i = Start-Process -PassThru $setup -ArgumentList "/S"
-          if (-not $i.WaitForExit(120000)) { Write-Host "installer still running" }
-          Get-ChildItem "$env:LOCALAPPDATA/Meeting Recorder AI" | Out-Host
-          $exe = Get-ChildItem "$env:LOCALAPPDATA/Meeting Recorder AI/meeting-recorder-ai.exe"
-          scripts/windows-archive-check.ps1 -Exe $exe.FullName
