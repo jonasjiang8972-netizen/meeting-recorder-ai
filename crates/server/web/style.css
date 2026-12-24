@@ -187,3 +187,8 @@ mark { background: #f6e3a6; border-radius: 3px; padding: 0 1px; }
 .qa form input { flex: 1; }
 ol.ctl { margin: 0; padding-left: 22px; } ol.ctl > li { margin: 8px 0; } ol.ctl .row { gap: 10px; }
 @media (max-width: 700px) { .talk .trow { grid-template-columns: 80px 1fr 40px; } .talk .trow .tiny { display: none; } }
+/* audio self-check */
+.sc-track { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; margin: 10px 0; }
+.sc-track .meter { width: 100%; margin: 8px 0; }
+.sc-steps { white-space: pre-line; margin: 6px 0; line-height: 1.6; }
+.sc-who { min-width: 9em; }

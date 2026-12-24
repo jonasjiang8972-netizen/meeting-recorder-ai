@@ -58,6 +58,7 @@ pub fn attachment(fname: &str) -> String {
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
+const SELFCHECK_JS: &str = include_str!("../web/selfcheck.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 
 pub fn router(state: Shared) -> Router {
@@ -107,6 +108,7 @@ pub fn router(state: Shared) -> Router {
     Router::new()
         .route("/", get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], INDEX_HTML) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
+        .route("/selfcheck.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], SELFCHECK_JS) }))
         .route("/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS) }))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/me", get(me))

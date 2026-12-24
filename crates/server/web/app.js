@@ -137,6 +137,7 @@ const TARGETS = [['zh', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'En
   ['id', 'Bahasa Indonesia'], ['ms', 'Bahasa Melayu'], ['hi', 'हिन्दी'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['pt', 'Português'], ['ru', 'Русский'], ['ar', 'العربية']];
 const langName = (c) => (TARGETS.find((t) => t[0] === c) || [c, c])[1];
 const langOptions = (sel) => TARGETS.map(([c, n]) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${esc(n)}</option>`).join('');
+Object.assign(STR, SelfCheck.STR);
 let LI = 0;
 const T = (k, vars) => { let s = (STR[k] || [k])[LI] ?? STR[k][0]; if (vars) for (const [a, b] of Object.entries(vars)) s = s.replace('{' + a + '}', b); return s; };
 
@@ -242,6 +243,7 @@ function render() {
   renderRecent();
   const main = $('#main'); if (!main) return;
   const menu = `<button class="ghost menu-btn" onclick="document.getElementById('side').classList.add('open')">☰</button>`;
+  if (r.page !== 'new') SelfCheck.release();
   if (r.page === 'm' && r.id) return openMeeting(r.id, main, menu, r.arg);
   S.detail = null;
   if (r.page === 'new') return renderNew(main, menu);
@@ -401,12 +403,18 @@ function renderNew(main, menu) {
       <div class="row small" id="nlivebox" hidden style="margin:6px 0 4px 24px">${esc(T('liveTl'))}
         <select id="nlivelang" style="width:auto"><option value="">${esc(T('liveNoTl'))}</option>${langOptions(localStorage.mraTl || '')}</select>
         <span class="muted tiny" id="nlivenote"></span></div>
-      <label class="small switch"><input type="checkbox" id="ntab" ${secure && navigator.mediaDevices?.getDisplayMedia ? '' : 'disabled'}> ${esc(T('captureTab'))}</label>
+      <label class="small switch"><input type="checkbox" id="ntab" ${secure && SelfCheck.canShareAudio() ? '' : 'disabled'}> ${esc(T('captureTab'))}</label>
       <div class="row" style="margin-top:16px;gap:20px"><button class="rec-btn" id="brec" ${secure ? '' : 'disabled'}>${esc(T('start'))}</button>
-        <div><div class="timer num" id="rtime">00:00:00</div><div class="meter"><div id="rlvl"></div></div></div></div><p id="rerr" class="error small"></p><div id="caps" class="caps" hidden></div></div>
+        <button id="bcheck" ${secure ? '' : 'disabled'}>${esc(T('scOpen'))}</button>
+        <div><div class="timer num" id="rtime">00:00:00</div><div class="row tiny muted"><span class="sc-who">${esc(T('scMe'))}</span><div class="meter"><div id="rlvl"></div></div></div>
+          <div class="row tiny muted" id="rtab" hidden><span class="sc-who">${esc(T('scThem'))}</span><div class="meter"><div id="rlvl2"></div></div></div></div></div>
+      <p id="radv" class="small muted" hidden></p><div id="rwarn"></div><p id="rerr" class="error small"></p><div id="caps" class="caps" hidden></div></div>
     <div class="card"><h3>${esc(T('upload'))}</h3><label class="drop" id="drop"><input type="file" id="nfile" hidden accept="audio/*,video/*,.m4a,.mp3,.wav,.webm,.ogg,.aac,.flac,.mp4">
       ${esc(T('dropHere'))}<div class="tiny" style="margin-top:6px">≤ ${S.me.max_upload_mb} MB · ≤ ${S.me.max_minutes} min</div></label></div>
     <div id="up" class="card" hidden><div class="small" id="uptext"></div><div class="progress"><div id="upbar" style="width:0"></div></div></div></div>`;
+  const advise = () => SelfCheck.advice().then((a) => { const el = $('#radv'); if (el) { el.hidden = !a || !!S.rec; el.textContent = a ? T('scAdvice_' + a) : ''; } }, () => {});
+  if (secure) { advise(); navigator.mediaDevices.ondevicechange = advise; }
+  $('#bcheck').onclick = () => SelfCheck.open((tab) => { if (S.rec) return; $('#ntab').checked = tab; startRecording(); });
   $('#brec').onclick = () => (S.rec ? stopRecording() : startRecording());
   api('/api/ai/templates').then((r) => { const el = $('#ntpl'); if (!el) return; const last = localStorage.mraTpl || 'general';
     el.innerHTML = r.templates.map((t) => `<option value="${esc(t.id)}" ${t.id === last ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
@@ -423,29 +431,35 @@ function renderNew(main, menu) {
 function pickMime() { for (const m of ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4', 'audio/webm']) if (window.MediaRecorder?.isTypeSupported(m)) return m; return ''; }
 
 async function startRecording() {
-  $('#rerr').textContent = ''; let mic, tab;
-  try { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }); }
-  catch (e) { $('#rerr').textContent = T('micDenied'); return; }
-  if ($('#ntab').checked) {
-    try { const ds = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true }); ds.getVideoTracks().forEach((t) => t.stop());
-      if (ds.getAudioTracks().length) tab = new MediaStream(ds.getAudioTracks()); else $('#rerr').textContent = T('tabNoAudio'); }
+  $('#rerr').textContent = ''; const kept = SelfCheck.take(), wantTab = $('#ntab').checked; let mic = kept.mic, tab = wantTab ? kept.tab : null;
+  if (!tab) SelfCheck.stopStream(kept.tab);
+  // Without a microphone the other side can still be recorded, if it is already shared (C5).
+  if (!mic) try { mic = await SelfCheck.openMic(); } catch (e) { $('#rerr').textContent = T('micDenied'); if (!tab) return; }
+  if (wantTab && !tab) {
+    try { tab = (await SelfCheck.openTab()).stream; if (!tab) $('#rerr').textContent = T('tabNoAudio'); }
     catch (e) { $('#rerr').textContent = T('tabNoAudio'); }
   }
   const mime = pickMime();
   const mk = (stream) => { const chunks = []; const r = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : {});
     r.ondataavailable = (e) => e.data.size && chunks.push(e.data); r.start(1000); return { r, chunks, stream }; };
-  const ctx = new AudioContext(); const an = ctx.createAnalyser(); an.fftSize = 1024; ctx.createMediaStreamSource(mic).connect(an);
-  const buf = new Float32Array(an.fftSize);
-  S.rec = { mic: mk(mic), tab: tab ? mk(tab) : null, t0: Date.now(), ctx, mime, title: $('#ntitle').value, spk: $('#nspk').value, cloud: $('#ncloud').checked, tpl: $('#ntpl') ? $('#ntpl').value : '' };
+  const ctx = new AudioContext();
+  // Levels and the silence alarm (C7).
+  const t0 = performance.now(), heard = [null, null], watch = new SelfCheck.SilenceWatch(), warn = { mic: !mic && 'scMissing_mic', system: wantTab && !tab && 'scMissing_system' };
+  const showWarn = () => { const el = $('#rwarn'); if (el) el.innerHTML = Object.values(warn).filter(Boolean).map((k) => `<p class="notice small" role="status">${esc(T(k))}</p>`).join(''); };
+  [[mic, '#rlvl'], [tab, '#rlvl2']].forEach(([stream, bar], i) => { if (stream) SelfCheck.meter(ctx, stream, (db) => {
+    const now = performance.now() - t0; if (db > SelfCheck.SILENT_DB) heard[i] = now;
+    const el = $(bar); if (el) el.style.width = Math.max(0, Math.min(100, (db + 60) / 0.6)) + '%';
+    for (const [k, silent] of watch.check(now, heard)) if (k === 'mic' ? mic : tab && warn.system !== 'scEnded') { warn[k] = silent && 'scSilent_' + k; showWarn(); } }); });
+  if (tab) tab.getAudioTracks()[0].onended = () => { if (S.rec) { warn.system = 'scEnded'; showWarn(); } };
+  $('#rtab').hidden = !tab; $('#radv').hidden = true; $('#bcheck').hidden = true; showWarn();
+  S.rec = { mic: mic ? mk(mic) : null, tab: tab ? mk(tab) : null, t0: Date.now(), ctx, mime, title: $('#ntitle').value, spk: $('#nspk').value, cloud: $('#ncloud').checked, tpl: $('#ntpl') ? $('#ntpl').value : '' };
   // Live captions: decided now, before recording starts (PRD 5.8 T6); the options lock below.
-  if ($('#nlive').checked) { const lang = $('#ncloud').checked ? $('#nlivelang').value : ''; if (lang) localStorage.mraTl = lang; S.rec.live = startLive(ctx, mic, lang); }
+  if ($('#nlive').checked && mic) { const lang = $('#ncloud').checked ? $('#nlivelang').value : ''; if (lang) localStorage.mraTl = lang; S.rec.live = startLive(ctx, mic, lang); }
   ['#nlive', '#nlivelang', '#ncloud', '#ntab', '#nspk'].forEach((q) => { const el = $(q); if (el) el.disabled = true; });
   try { S.rec.lock = await navigator.wakeLock?.request('screen'); } catch (e) { /* optional */ }
   window.onbeforeunload = () => T('leaveWarn');
   const btn = $('#brec'); btn.textContent = T('stop'); btn.classList.add('stop');
   const tick = () => { if (!S.rec) return;
-    an.getFloatTimeDomainData(buf); let p = 0; for (const v of buf) p = Math.max(p, Math.abs(v));
-    const el = $('#rlvl'); if (el) el.style.width = Math.min(100, p * 140) + '%';
     const t = $('#rtime'); const ms = Date.now() - S.rec.t0; if (t) t.textContent = fmtTs(ms);
     if (ms > S.me.max_minutes * 60000) { toast(T('tooLong')); stopRecording(); return; }
     requestAnimationFrame(tick); };

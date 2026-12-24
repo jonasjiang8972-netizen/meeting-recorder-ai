@@ -25,6 +25,7 @@ jobs:
       - run: node scripts/version.mjs check
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
+      - run: node --test crates/server/web/tests/selfcheck.test.cjs
       - run: cargo test --workspace
 
   build:
