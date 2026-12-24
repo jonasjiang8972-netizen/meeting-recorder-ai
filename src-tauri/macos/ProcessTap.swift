@@ -7,6 +7,7 @@
 // Only "audio capture" permission (NSAudioCaptureUsageDescription) is needed,
 // not screen recording.
 
+import AVFoundation
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -177,6 +178,23 @@ public func mra_tap_stop() {
     defer { lock.unlock() }
     session?.stop()
     session = nil
+}
+
+/// Whether the microphone may be used. Shows the system prompt if it was never
+/// answered and waits for the answer: never call this on the main thread.
+@_cdecl("mra_ask_mic_permission")
+public func mra_ask_mic_permission() -> Bool {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized:
+        return true
+    case .notDetermined:
+        let answered = DispatchSemaphore(value: 0)
+        AVCaptureDevice.requestAccess(for: .audio) { _ in answered.signal() }
+        answered.wait()
+        return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    default:
+        return false
+    }
 }
 
 /// Writes the default output device's UID and name (UTF-8, NUL-terminated,

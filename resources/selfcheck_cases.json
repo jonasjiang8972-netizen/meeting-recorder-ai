@@ -1,0 +1,28 @@
+{
+  "_comment": "Shared by crates/core/src/selfcheck.rs and crates/server/web/selfcheck.js (web version). levels: [dBFS, number of 100 ms windows].",
+  "classify": [
+    { "name": "speech after a quiet start", "track": "mic", "levels": [[-62, 20], [-28, 8]], "nonzero": true, "prompted": true, "want": "pass" },
+    { "name": "speech with pauses", "track": "mic", "levels": [[-60, 6], [-30, 10], [-58, 4], [-26, 10]], "nonzero": true, "prompted": true, "want": "pass" },
+    { "name": "weak speech", "track": "mic", "levels": [[-72, 40], [-52, 12], [-72, 20]], "nonzero": true, "prompted": true, "want": "too_quiet" },
+    { "name": "nobody spoke in a quiet room", "track": "mic", "levels": [[-68, 100]], "nonzero": true, "prompted": true, "want": "pending" },
+    { "name": "steady loud fan, nobody spoke", "track": "mic", "levels": [[-40, 100]], "nonzero": true, "prompted": true, "want": "pending" },
+    { "name": "a single click is not speech", "track": "mic", "levels": [[-68, 60], [-20, 1], [-68, 40]], "nonzero": true, "prompted": true, "want": "pending" },
+    { "name": "muted microphone sends zeros", "track": "mic", "levels": [[-90, 100]], "nonzero": false, "prompted": true, "want": "no_signal" },
+    { "name": "microphone sends nothing at all", "track": "mic", "levels": [], "nonzero": false, "prompted": true, "want": "no_signal" },
+    { "name": "test sound captured", "track": "system", "levels": [[-90, 5], [-24, 15]], "nonzero": true, "prompted": true, "want": "pass" },
+    { "name": "test sound captured, no silence before it", "track": "system", "levels": [[-24, 4]], "nonzero": true, "prompted": true, "want": "pass" },
+    { "name": "test sound far too quiet", "track": "system", "levels": [[-90, 5], [-62, 15]], "nonzero": true, "prompted": true, "want": "too_quiet" },
+    { "name": "test sound played, no packets (Windows)", "track": "system", "levels": [], "nonzero": false, "prompted": true, "want": "no_signal" },
+    { "name": "test sound played, all zeros (macOS)", "track": "system", "levels": [[-90, 100]], "nonzero": false, "prompted": true, "want": "no_signal" },
+    { "name": "nothing was played", "track": "system", "levels": [], "nonzero": false, "prompted": false, "want": "pending" },
+    { "name": "nothing was played, zeros", "track": "system", "levels": [[-90, 100]], "nonzero": false, "prompted": false, "want": "pending" }
+  ],
+  "watch": [
+    { "name": "system never heard while I talk", "loud": { "mic": [[0, 120]], "system": [] }, "until": 120, "want": [[10, "system", true]] },
+    { "name": "both dead from the start", "loud": { "mic": [], "system": [] }, "until": 30, "want": [[10, "mic", true], [10, "system", true]] },
+    { "name": "one chime, then the other side stays silent", "loud": { "mic": [[0, 200]], "system": [[2, 3]] }, "until": 200, "want": [[63, "system", true]] },
+    { "name": "recovers and is watched again", "loud": { "mic": [[0, 300]], "system": [[0, 5], [80, 90]] }, "until": 200, "want": [[65, "system", true], [80, "system", false], [150, "system", true]] },
+    { "name": "quiet meeting: both silent", "loud": { "mic": [[0, 5]], "system": [[0, 6]] }, "until": 300, "want": [] },
+    { "name": "taking turns", "loud": { "mic": [[0, 40], [80, 120]], "system": [[5, 9], [40, 80]] }, "until": 120, "want": [] }
+  ]
+}

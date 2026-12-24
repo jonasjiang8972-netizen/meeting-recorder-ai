@@ -12,6 +12,7 @@ type Callback = extern "C" fn(*mut c_void, *const f32, i32, i32, f64);
 extern "C" {
     fn mra_tap_start(cb: Callback, ctx: *mut c_void) -> i32;
     fn mra_tap_stop();
+    fn mra_ask_mic_permission() -> bool;
     fn mra_output_device(uid: *mut c_char, name: *mut c_char, len: i32) -> f64;
 }
 
@@ -22,6 +23,11 @@ pub fn output() -> Option<Output> {
     // SAFETY: both buffers start zeroed and the bridge always terminates them.
     let text = |b: &[c_char; 512]| unsafe { CStr::from_ptr(b.as_ptr()) }.to_string_lossy().into_owned();
     (rate > 0.0).then(|| Output { uid: text(&uid), rate: rate as u32, name: text(&name) })
+}
+
+/// Blocks while the permission prompt is open.
+pub fn ask_mic_permission() -> bool {
+    unsafe { mra_ask_mic_permission() }
 }
 
 struct Ctx {

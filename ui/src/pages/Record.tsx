@@ -5,12 +5,14 @@ import { AiTemplate, x } from "../api2";
 import { v } from "../api3";
 import { useLang, useT } from "../i18n";
 import { useTx } from "../strings";
+import Meter from "../components/Meter";
+import SelfCheck, { checkAdvice } from "../components/SelfCheck";
 
 type RecEvent =
   | { type: "level"; track: TrackKind; db: number }
   | { type: "segment"; segment: Segment; experimental: boolean; suggest_pack: string | null }
   | { type: "capture"; event: { kind: string; track: string; device?: string; message?: string } }
-  | { type: "track_silent"; track: TrackKind }
+  | { type: "track_silent"; track: TrackKind; silent: boolean }
   | { type: "echo_warning" }
   | { type: "asr_error"; message: string }
   | { type: "asr_backlog"; track: TrackKind; pending: number };
@@ -44,6 +46,9 @@ export default function RecordPage({
   const [levels, setLevels] = useState<Record<TrackKind, number>>({ mic: -90, system: -90 });
   const [lines, setLines] = useState<(Segment & { experimental?: boolean })[]>([]);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [silent, setSilent] = useState<Record<TrackKind, boolean>>({ mic: false, system: false });
+  const [checkOpen, setCheckOpen] = useState(false);
+  const [advice, setAdvice] = useState<"first" | "changed" | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -90,7 +95,7 @@ export default function RecordPage({
           if (ev.suggest_pack) addWarning(`${t("suggest_pack")}${ev.suggest_pack}`);
           break;
         case "track_silent":
-          addWarning(`${t("silent_warning")}${ev.track === "mic" ? t("mic") : t("system")}`);
+          setSilent((s) => ({ ...s, [ev.track]: ev.silent }));
           break;
         case "echo_warning":
           addWarning(t("echo_warning"));
@@ -107,6 +112,16 @@ export default function RecordPage({
       un.then((f) => f());
     };
   }, [lang]);
+
+  // C1: suggest the audio check on first use and after a device change.
+  const idle = !recording && !checkOpen;
+  useEffect(() => {
+    if (!idle) return;
+    const look = () => checkAdvice().then(setAdvice, () => {});
+    look();
+    window.addEventListener("focus", look);
+    return () => window.removeEventListener("focus", look);
+  }, [idle]);
 
   // Global shortcut / tray.
   useEffect(() => {
@@ -128,6 +143,7 @@ export default function RecordPage({
   const addWarning = (w: string) => setWarnings((ws) => (ws.includes(w) ? ws : [...ws, w]));
 
   const requestStart = async () => {
+    setCheckOpen(false);
     // F-04: consent reminder, mandatory on first use.
     const hide = await api.getSetting("hide_consent_notice");
     if (hide === "1") start();
@@ -139,6 +155,7 @@ export default function RecordPage({
     setError(null);
     setWarnings([]);
     setLines([]);
+    setSilent({ mic: false, system: false });
     setTl({});
     setBusy(true);
     try {
@@ -153,6 +170,7 @@ export default function RecordPage({
       });
       if (liveLang) api.setSetting("live_lang", liveLang);
       if (r.system_error) addWarning(`${t("system_error")}${r.system_error}`);
+      if (r.mic_error) addWarning(`${t("mic")}: ${r.mic_error}`);
       setRecording(await api.recordingStatus());
       onInfoChange();
     } catch (e) {
@@ -278,6 +296,11 @@ export default function RecordPage({
                 </button>
               </>
             )}
+            {!recording && (
+              <button disabled={busy} onClick={() => setCheckOpen(true)}>
+                {tx("scOpen")}
+              </button>
+            )}
             {recording && <button onClick={() => v.overlayOpen().catch((e) => setError(String(e)))}>{tx("overlayOpen")}</button>}
             <span className="small muted">⌘/Ctrl + Shift + R</span>
           </div>
@@ -289,6 +312,21 @@ export default function RecordPage({
           <Meter label={t("mic")} db={recording ? levels.mic : -90} />
           <Meter label={t("system")} db={recording ? levels.system : -90} />
         </div>
+        {idle && advice && <div className="small muted">{tx(`scAdvice_${advice}`)}</div>}
+        {recording?.missing.map((k) => (
+          <div key={k} className="warn" role="status">
+            {tx(`scMissing_${k}`)}
+          </div>
+        ))}
+        {recording &&
+          (["mic", "system"] as const).map(
+            (k) =>
+              silent[k] && (
+                <div key={k} className="warn" role="status">
+                  {tx(`scSilent_${k}`)}
+                </div>
+              ),
+          )}
         {error && <div className="err">{error}</div>}
         {warnings.map((w) => (
           <div key={w} className="warn" role="status">
@@ -317,19 +355,8 @@ export default function RecordPage({
         </div>
       </div>
 
+      {checkOpen && <SelfCheck platform={info?.platform ?? ""} canStart={!!info?.asr_ready} onStart={requestStart} onClose={() => setCheckOpen(false)} />}
       {consentOpen && <ConsentModal onCancel={() => setConsentOpen(false)} onContinue={start} />}
-    </div>
-  );
-}
-
-function Meter({ label, db }: { label: string; db: number }) {
-  const w = Math.max(0, Math.min(100, ((db + 60) / 60) * 100));
-  return (
-    <div className="row small">
-      <span style={{ width: 70 }}>{label}</span>
-      <div className="meter" role="meter" aria-label={label} aria-valuemin={-60} aria-valuemax={0} aria-valuenow={Math.round(db)}>
-        <div style={{ width: `${w}%` }} />
-      </div>
     </div>
   );
 }

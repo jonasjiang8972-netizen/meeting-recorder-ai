@@ -7,15 +7,16 @@
 
 use mra_asr::{AsrHub, PRE_ROLL};
 use crate::audio::{self, CaptureEvent, CaptureHandle, EventFn};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use crossbeam_channel::{unbounded, Receiver, Sender};
 use mra_core::audio_util::{echo_correlation, level_db, Resampler};
 use mra_core::db::Db;
 use mra_core::model::{Segment, TrackKind};
+use mra_core::selfcheck::SilenceWatch;
 use serde::Serialize;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -23,7 +24,6 @@ use std::time::{Duration, Instant};
 pub const SR: u32 = 16_000;
 const FLUSH_EVERY: Duration = Duration::from_secs(10);
 const SILENT_DB: f32 = -55.0;
-const SILENT_ALARM: Duration = Duration::from_secs(10);
 const ECHO_WINDOW: usize = 2 * SR as usize;
 const ECHO_THRESHOLD: f32 = 0.6;
 
@@ -35,7 +35,8 @@ pub enum RecEvent {
     Level { track: TrackKind, db: f32 },
     Segment { segment: Segment, experimental: bool, suggest_pack: Option<String> },
     Capture { event: CaptureEvent },
-    TrackSilent { track: TrackKind },
+    /// No sound on a track for a while (`silent`), or it is back.
+    TrackSilent { track: TrackKind, silent: bool },
     EchoWarning,
     AsrError { message: String },
     AsrBacklog { track: TrackKind, pending: usize },
@@ -49,7 +50,13 @@ struct PauseClock {
     paused_at: Option<Instant>,
 }
 
+/// `Shared::heard` before any sound.
+const NEVER: u64 = u64::MAX;
+
 struct Shared {
+    /// Recording time (ms) at which mic and system were last above SILENT_DB.
+    heard: [AtomicU64; 2],
+    stopped: AtomicBool,
     start: Instant,
     clock: Mutex<PauseClock>,
     paused: AtomicBool,
@@ -84,18 +91,21 @@ pub struct Recorder {
     captures: Vec<CaptureHandle>,
     tracks: Vec<Track>,
     pub system_error: Option<String>,
+    pub mic_error: Option<String>,
 }
 
 impl Recorder {
     pub fn start(cfg: RecorderConfig, hub: Arc<AsrHub>, db: Arc<Mutex<Db>>, emit: Emit) -> Result<Self> {
         std::fs::create_dir_all(&cfg.folder)?;
         let shared = Arc::new(Shared {
+            heard: [AtomicU64::new(NEVER), AtomicU64::new(NEVER)],
+            stopped: AtomicBool::new(false),
             start: Instant::now(),
             clock: Mutex::new(PauseClock::default()),
             paused: AtomicBool::new(false),
             echo: Mutex::new((VecDeque::new(), VecDeque::new(), 0)),
         });
-        let mut rec = Recorder { meeting_id: cfg.meeting_id.clone(), shared: shared.clone(), captures: vec![], tracks: vec![], system_error: None };
+        let mut rec = Recorder { meeting_id: cfg.meeting_id.clone(), shared: shared.clone(), captures: vec![], tracks: vec![], system_error: None, mic_error: None };
 
         let cap_events: EventFn = {
             let emit = emit.clone();
@@ -120,21 +130,31 @@ impl Recorder {
 
             let sink = make_sink(tx.clone(), shared.clone());
             let handle = match kind {
-                TrackKind::Mic => audio::start_mic(sink, cap_events.clone()).context("microphone"),
+                TrackKind::Mic => audio::start_mic(sink, cap_events.clone()),
                 TrackKind::System => audio::start_system(sink, cap_events.clone()),
             };
             match handle {
                 Ok(h) => rec.captures.push(h),
-                Err(e) if kind == TrackKind::System => {
-                    // Keep recording the mic; the UI shows why the other side is missing.
-                    tracing::warn!("system capture unavailable: {e:#}");
-                    rec.system_error = Some(format!("{e:#}"));
+                // Keep recording the other track; the UI shows which one is missing and why.
+                Err(e) => {
+                    tracing::warn!("{} capture unavailable: {e:#}", kind.as_str());
+                    if rec.mic_error.is_some() {
+                        anyhow::bail!("{}; {e:#}", rec.mic_error.unwrap_or_default());
+                    }
+                    let slot = if kind == TrackKind::Mic { &mut rec.mic_error } else { &mut rec.system_error };
+                    *slot = Some(format!("{e:#}"));
                 }
-                Err(e) => return Err(e),
             }
             rec.tracks.push(Track { kind, tx: Some(tx), audio_thread: Some(audio_thread), asr_thread: Some(asr_thread) });
         }
+        watch_silence(&shared, rec.missing(), emit)?;
         Ok(rec)
+    }
+
+    /// Tracks that could not be started.
+    pub fn missing(&self) -> Vec<TrackKind> {
+        let m = self.mic_error.as_ref().map(|_| TrackKind::Mic);
+        m.into_iter().chain(self.system_error.as_ref().map(|_| TrackKind::System)).collect()
     }
 
     pub fn pause(&self) {
@@ -164,6 +184,7 @@ impl Recorder {
     /// Blocking: call from a worker thread.
     pub fn stop(mut self) -> i64 {
         let dur = self.elapsed_ms();
+        self.shared.stopped.store(true, Ordering::SeqCst);
         for c in &mut self.captures {
             c.stop();
         }
@@ -183,6 +204,29 @@ impl Recorder {
         }
         dur
     }
+}
+
+/// Silence alarm (C7) on its own timer: a track that delivers no audio at all
+/// never wakes its audio thread.
+fn watch_silence(shared: &Arc<Shared>, missing: Vec<TrackKind>, emit: Emit) -> Result<()> {
+    let shared = Arc::downgrade(shared);
+    std::thread::Builder::new().name("silence-watch".into()).spawn(move || {
+        let mut watch = SilenceWatch::default();
+        loop {
+            std::thread::sleep(Duration::from_millis(500));
+            let Some(s) = shared.upgrade().filter(|s| !s.stopped.load(Ordering::SeqCst)) else { return };
+            if s.paused.load(Ordering::SeqCst) {
+                continue;
+            }
+            let heard = [0, 1].map(|i| Some(s.heard[i].load(Ordering::SeqCst)).filter(|t| *t != NEVER));
+            for (track, silent) in watch.check(s.active_elapsed().as_millis() as u64, heard) {
+                if !missing.contains(&track) {
+                    emit(RecEvent::TrackSilent { track, silent });
+                }
+            }
+        }
+    })?;
+    Ok(())
 }
 
 fn make_sink(tx: Sender<Vec<f32>>, shared: Arc<Shared>) -> audio::Sink {
@@ -229,8 +273,6 @@ fn spawn_audio_thread(
         let mut last_flush = Instant::now();
         let mut last_level = Instant::now();
         let mut level_acc: Vec<f32> = Vec::with_capacity(SR as usize / 10);
-        let mut loud_seen = false;
-        let mut silent_alarm_sent = false;
         let mut vad_buf: Vec<f32> = Vec::new();
         // Recent audio with its absolute start index, for pre-roll.
         let mut history: VecDeque<f32> = VecDeque::with_capacity(SR as usize * 25);
@@ -289,13 +331,11 @@ fn spawn_audio_thread(
             if last_level.elapsed() >= Duration::from_millis(100) {
                 let db = level_db(&level_acc);
                 emit(RecEvent::Level { track: kind, db });
-                loud_seen |= db > SILENT_DB;
+                if db > SILENT_DB {
+                    shared.heard[(kind == TrackKind::System) as usize].store(shared.active_elapsed().as_millis() as u64, Ordering::SeqCst);
+                }
                 level_acc.clear();
                 last_level = Instant::now();
-            }
-            if !loud_seen && !silent_alarm_sent && shared.start.elapsed() > SILENT_ALARM {
-                emit(RecEvent::TrackSilent { track: kind });
-                silent_alarm_sent = true;
             }
 
             // Echo monitor (F-06): system window vs mic window.
