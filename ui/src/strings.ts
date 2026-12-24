@@ -2307,6 +2307,261 @@ export const STR: Record<string, [string, string, string]> = {
 "关闭",
 "閉じる",
 "Close"
+],
+"scTitle": [
+"收音自检",
+"録音前の音声チェック",
+"Audio check"
+],
+"scPrivacy": [
+"只在本机计算音量，不保存录音，也不上传。",
+"この端末で音量を測るだけです。録音の保存も送信もしません。",
+"Only measures levels on this device. Nothing is saved or uploaded."
+],
+"scMe": [
+"我（麦克风）",
+"自分（マイク）",
+"Me (microphone)"
+],
+"scThem": [
+"对方（电脑播放的声音）",
+"相手（パソコンの再生音）",
+"Them (computer audio)"
+],
+"scLevel": [
+"电平",
+"音量",
+"Level"
+],
+"scNoDevice": [
+"没有找到设备",
+"デバイスが見つかりません",
+"No device found"
+],
+"scChecking": [
+"检测中",
+"確認中",
+"Checking"
+],
+"scPhase_starting": [
+"正在打开设备。如果弹出权限请求，请选择允许。",
+"デバイスを開いています。許可を求められたら許可してください。",
+"Opening devices. If asked for permission, choose Allow."
+],
+"scPhase_tone": [
+"正在播放测试音，请先不要说话。",
+"テスト音を再生しています。まだ話さないでください。",
+"Playing a test sound. Please don't speak yet."
+],
+"scPhase_speak": [
+"请用平时开会的音量说一句话。",
+"会議のときの声の大きさで、ひとこと話してください。",
+"Now say a sentence at your normal meeting volume."
+],
+"scPhase_listen": [
+"请在会议软件里播放它的测试音。",
+"会議アプリでテスト音を再生してください。",
+"Play the test sound in your meeting app now."
+],
+"scAllPass": [
+"两路声音都能录到。",
+"両方の音声を録音できます。",
+"Both sides can be recorded."
+],
+"scSomeFail": [
+"检测完成，请查看下面的结果。",
+"確認が終わりました。下の結果をご覧ください。",
+"Check finished. See the results below."
+],
+"scV_pass": [
+"通过",
+"OK",
+"OK"
+],
+"scV_too_quiet": [
+"音量过低",
+"音量が小さい",
+"Too quiet"
+],
+"scV_no_signal": [
+"无信号",
+"信号なし",
+"No signal"
+],
+"scV_device_unavailable": [
+"设备不可用",
+"デバイス使用不可",
+"Device unavailable"
+],
+"scV_permission_denied": [
+"权限不足",
+"権限なし",
+"No permission"
+],
+"scV_pending": [
+"待验证",
+"未確認",
+"Not verified"
+],
+"scV_unsupported": [
+"当前环境不支持",
+"この環境では非対応",
+"Not supported here"
+],
+"scUnsupported": [
+"当前系统不能录制电脑播放的声音，只能录麦克风。",
+"このシステムではパソコンの再生音を録音できません。マイクのみ録音します。",
+"This system cannot record computer audio. Only the microphone is recorded."
+],
+"scMicPending": [
+"没有听到说话声。请重新检测，并在提示后说一句话。",
+"話し声が確認できませんでした。もう一度確認し、案内が出たら話してください。",
+"No speech was heard. Check again and speak when prompted."
+],
+"scMicWin": [
+"1. 打开“设置 → 系统 → 声音 → 输入”，选择实际使用的麦克风。\n2. 确认没有静音，并调高输入音量；也检查耳机上的静音键。\n3. 在同一页运行麦克风测试并试听。\n4. 仍然过弱时，换耳机或 USB 麦克风后重新检测。",
+"1. 「設定 → システム → サウンド → 入力」で、実際に使うマイクを選びます。\n2. ミュートを解除し、入力音量を上げます。ヘッドセットのミュートボタンも確認します。\n3. 同じ画面でマイクのテストを行い、聞いてみます。\n4. まだ小さい場合は、ヘッドセットや USB マイクに替えて再確認します。",
+"1. Open Settings → System → Sound → Input and choose the microphone you use.\n2. Make sure it is not muted and raise the input volume; check the mute button on your headset too.\n3. Run the microphone test on the same page and listen to it.\n4. If it is still weak, switch to a headset or USB microphone and check again."
+],
+"scMicMac": [
+"1. 打开“系统设置 → 声音 → 输入”，选择实际使用的麦克风。\n2. 调高输入音量，说话时确认输入电平会动；也检查耳机上的静音键。\n3. 仍然过弱时，换耳机或 USB 麦克风后重新检测。",
+"1. 「システム設定 → サウンド → 入力」で、実際に使うマイクを選びます。\n2. 入力音量を上げ、話すと入力レベルが動くことを確認します。ヘッドセットのミュートボタンも確認します。\n3. まだ小さい場合は、ヘッドセットや USB マイクに替えて再確認します。",
+"1. Open System Settings → Sound → Input and choose the microphone you use.\n2. Raise the input volume and check that the input level moves when you speak; check the mute button on your headset too.\n3. If it is still weak, switch to a headset or USB microphone and check again."
+],
+"scMicDeniedWin": [
+"打开“设置 → 隐私和安全性 → 麦克风”，允许应用和桌面应用访问麦克风，然后重新检测。",
+"「設定 → プライバシーとセキュリティ → マイク」で、アプリとデスクトップアプリのアクセスを許可してから再確認してください。",
+"Open Settings → Privacy & security → Microphone, allow apps and desktop apps to use the microphone, then check again."
+],
+"scMicDeniedMac": [
+"打开“系统设置 → 隐私与安全性 → 麦克风”，允许本应用，然后重新检测。如果仍然无效，请退出并重新打开本应用。",
+"「システム設定 → プライバシーとセキュリティ → マイク」で本アプリを許可してから再確認してください。変わらない場合は、本アプリを終了して開き直してください。",
+"Open System Settings → Privacy & Security → Microphone, allow this app, then check again. If nothing changes, quit and reopen this app."
+],
+"scSysPending": [
+"测试音没有播放成功，还不能判断。请确认扬声器或耳机已连接，然后重新检测。",
+"テスト音を再生できなかったため、判断できません。スピーカーやイヤホンの接続を確認し、再確認してください。",
+"The test sound could not be played, so this is not verified yet. Check that speakers or headphones are connected, then check again."
+],
+"scSysWin": [
+"1. 打开“音量混合器”，确认输出设备是你正在用的耳机或扬声器。\n2. 确认本应用和会议软件都没有静音，音量不要过低。\n3. 重新检测。",
+"1. 「音量ミキサー」で、出力デバイスが使用中のイヤホンやスピーカーになっているか確認します。\n2. 本アプリと会議アプリがミュートでなく、音量が小さすぎないことを確認します。\n3. もう一度確認します。",
+"1. Open the volume mixer and make sure the output device is the headphones or speakers you are using.\n2. Make sure neither this app nor your meeting app is muted or very low.\n3. Check again."
+],
+"scSysMac": [
+"1. 打开“系统设置 → 声音 → 输出”，选择你正在用的耳机或扬声器。\n2. 重新检测。",
+"1. 「システム設定 → サウンド → 出力」で、使用中のイヤホンやスピーカーを選びます。\n2. もう一度確認します。",
+"1. Open System Settings → Sound → Output and choose the headphones or speakers you are using.\n2. Check again."
+],
+"scSysDeniedMac": [
+"测试音已播放，但录到的全是静音，可能没有权限。打开“系统设置 → 隐私与安全性 → 录屏与系统录音”，在“仅系统录音”里允许本应用，然后重新检测。",
+"テスト音は再生されましたが、録音は無音でした。権限がない可能性があります。「システム設定 → プライバシーとセキュリティ → 画面収録とシステムオーディオ録音」の「システムオーディオ録音のみ」で本アプリを許可し、再確認してください。",
+"The test sound played but only silence was captured, so permission may be missing. Open System Settings → Privacy & Security → Screen & System Audio Recording, allow this app under System Audio Recording Only, then check again."
+],
+"scOpenSound": [
+"打开声音设置",
+"サウンド設定を開く",
+"Open sound settings"
+],
+"scOpenPrivacy": [
+"打开权限设置",
+"権限の設定を開く",
+"Open permission settings"
+],
+"scMeetTitle": [
+"再核对一下会议软件",
+"会議アプリも確認",
+"Check your meeting app too"
+],
+"scMeetHow": [
+"会议软件可能用了另一个输出设备，那样就录不到对方。点下面的按钮，然后在会议软件的音频设置里播放它的扬声器测试音。",
+"会議アプリが別の出力デバイスを使っていると、相手の声を録音できません。下のボタンを押してから、会議アプリの音声設定でスピーカーのテスト音を再生してください。",
+"Your meeting app may use a different output device, and then the other side is not recorded. Press the button below, then play the speaker test in your meeting app's audio settings."
+],
+"scMeetGo": [
+"检测会议软件",
+"会議アプリを確認",
+"Check meeting app"
+],
+"scMeetAgain": [
+"再检测一次会议软件",
+"会議アプリを再確認",
+"Check meeting app again"
+],
+"scMeetOk": [
+"录到了声音。请确认刚才响的是会议软件的测试音。",
+"音声を録音できました。鳴ったのが会議アプリのテスト音か確認してください。",
+"Sound was captured. Make sure it was the meeting app's test sound."
+],
+"scMeetBad": [
+"没有录到会议软件的声音。请把它的扬声器改成“与系统相同”或上面显示的设备，再检测一次。",
+"会議アプリの音声を録音できませんでした。アプリのスピーカーを「システムと同じ」または上に表示されたデバイスに変えて、再確認してください。",
+"No sound from the meeting app was captured. Set its speaker to \"Same as system\" or to the device shown above, then check again."
+],
+"scAgain": [
+"重新检测",
+"もう一度確認",
+"Check again"
+],
+"scStart": [
+"开始录音",
+"録音を開始",
+"Start recording"
+],
+"scStartAnyway": [
+"知道了，仍然开始录音",
+"了解して録音を開始",
+"I understand, record anyway"
+],
+"scOnlyMic": [
+"现在开始录音，只能录到你的声音，录不到对方。",
+"このまま録音すると、自分の声だけが録音され、相手の声は入りません。",
+"If you record now, only your own voice is captured, not the other side."
+],
+"scOnlySystem": [
+"现在开始录音，只能录到对方，录不到你的声音。",
+"このまま録音すると、相手の声だけが録音され、自分の声は入りません。",
+"If you record now, only the other side is captured, not your voice."
+],
+"scClose": [
+"关闭",
+"閉じる",
+"Close"
+],
+"scOpen": [
+"收音自检",
+"音声チェック",
+"Audio check"
+],
+"scAdvice_first": [
+"第一次录音前，建议先用 15 秒确认两边的声音都能录到。",
+"初めて録音する前に、15 秒で両方の音声が録音できるか確認することをおすすめします。",
+"Before your first recording, take 15 seconds to check that both sides can be recorded."
+],
+"scAdvice_changed": [
+"麦克风或播放设备换过了，建议重新做一次收音自检。",
+"マイクまたは再生デバイスが変わりました。もう一度音声チェックをおすすめします。",
+"Your microphone or output device has changed. We suggest checking again."
+],
+"scMissing_mic": [
+"本次没有录你的麦克风。",
+"この録音にはマイクの音声が入っていません。",
+"Your microphone is not being recorded."
+],
+"scMissing_system": [
+"本次没有录到对方的声音（电脑播放的声音）。",
+"この録音には相手の音声（パソコンの再生音）が入っていません。",
+"The other side (computer audio) is not being recorded."
+],
+"scSilent_mic": [
+"有一段时间没有录到你的声音了。如果你正在说话，请检查麦克风。",
+"しばらく自分の声が録音されていません。話している場合は、マイクを確認してください。",
+"Your voice has not been heard for a while. If you are speaking, check the microphone."
+],
+"scSilent_system": [
+"有一段时间没有录到对方的声音了。如果对方正在说话，请检查会议软件的扬声器是否是系统默认输出。",
+"しばらく相手の声が録音されていません。相手が話している場合は、会議アプリのスピーカーがシステムの既定の出力か確認してください。",
+"The other side has not been heard for a while. If they are speaking, check that your meeting app uses the system's default output."
 ]
 };
 

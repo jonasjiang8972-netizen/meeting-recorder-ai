@@ -15,6 +15,7 @@
 mod macos_tap;
 #[cfg(any(target_os = "macos", test))]
 mod rebind;
+pub mod tone;
 
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -24,6 +25,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
+
+/// This system cannot capture the other side at all.
+#[derive(Debug)]
+pub struct Unsupported;
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("system audio capture is only supported on Windows and macOS 14.2+")
+    }
+}
+impl std::error::Error for Unsupported {}
+
+/// The person (or a policy) has refused access to the microphone.
+#[derive(Debug)]
+pub struct PermissionDenied;
+impl std::fmt::Display for PermissionDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("microphone permission denied")
+    }
+}
+impl std::error::Error for PermissionDenied {}
 
 /// Receives mono samples and their sample rate.
 pub type Sink = Box<dyn FnMut(&[f32], u32) + Send + 'static>;
@@ -202,8 +223,26 @@ pub fn start_system(sink: Sink, events: EventFn) -> Result<CaptureHandle> {
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (sink, events, Direction::Loopback);
-        Err(anyhow!("system audio capture is only supported on Windows and macOS 14.2+"))
+        Err(Unsupported.into())
     }
+}
+
+/// macOS: shows the permission prompt if it was never answered, and waits for
+/// the answer. A refused microphone would otherwise just deliver zeros.
+/// Elsewhere opening the device reports it.
+pub fn ask_mic_permission() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    if !macos_tap::ask_mic_permission() {
+        return Err(PermissionDenied.into());
+    }
+    Ok(())
+}
+
+/// Names of the devices a recording would use now: microphone, output.
+pub fn default_names() -> (Option<String>, Option<String>) {
+    let host = cpal::default_host();
+    let name = |dir| default_device(&host, dir).as_ref().map(device_name);
+    (name(Direction::Mic), name(Direction::Loopback))
 }
 
 pub fn input_devices() -> Vec<String> {

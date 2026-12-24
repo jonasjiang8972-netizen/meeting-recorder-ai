@@ -20,6 +20,8 @@ pub struct AppState {
     pub meetings_dir: PathBuf,
     pub hub: Arc<AsrHub>,
     pub recorder: Mutex<Option<Recorder>>,
+    /// Running audio self-check. Lock it before `recorder`, never after.
+    pub check: Mutex<Option<crate::selfcheck::Check>>,
     /// Meetings whose post-processing is running (avoid double runs).
     pub processing: Mutex<std::collections::HashSet<String>>,
     /// Running or failed AI runs, by meeting id or cross-summary key.
@@ -80,6 +82,7 @@ impl AppState {
             meetings_dir,
             hub,
             recorder: Mutex::new(None),
+            check: Mutex::new(None),
             processing: Mutex::new(Default::default()),
             ai_running: Mutex::new(Default::default()),
             translating: Mutex::new(Default::default()),

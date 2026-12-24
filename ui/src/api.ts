@@ -86,7 +86,7 @@ export interface AppInfo {
   coverage_verified: number;
   coverage_supported: number;
   data_dir: string;
-  recording: { meeting_id: string; elapsed_ms: number; paused: boolean } | null;
+  recording: { meeting_id: string; elapsed_ms: number; paused: boolean; missing: TrackKind[] } | null;
   version: string;
   db_schema: number;
 }
@@ -154,7 +154,7 @@ export const api = {
     locked_lang?: string | null;
     live_captions?: boolean;
     live_lang?: string | null;
-  }) => invoke<{ meeting_id: string; system_error: string | null }>("start_recording", { args }),
+  }) => invoke<{ meeting_id: string; system_error: string | null; mic_error: string | null }>("start_recording", { args }),
   pauseRecording: () => invoke<void>("pause_recording"),
   resumeRecording: () => invoke<void>("resume_recording"),
   stopRecording: () => invoke<string>("stop_recording"),
