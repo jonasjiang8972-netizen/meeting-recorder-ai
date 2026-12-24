@@ -34,15 +34,14 @@ pub fn init(data_dir: &Path) {
     }
 }
 
-/// Logs when the main window is minimized and restored. Windows reports a
-/// minimized window as resized to nothing.
+/// Logs when the main window is minimized and restored, which on Windows comes
+/// as a resize (the size itself is the web view's and stays the same).
 pub fn window_event(window: &Window, event: &WindowEvent) {
     static MINIMIZED: AtomicBool = AtomicBool::new(false);
-    let WindowEvent::Resized(size) = event else { return };
-    if window.label() != "main" {
+    if !matches!(event, WindowEvent::Resized(_)) || window.label() != "main" {
         return;
     }
-    let now = size.width == 0 && size.height == 0;
+    let now = window.is_minimized().unwrap_or(false);
     if MINIMIZED.swap(now, Ordering::Relaxed) != now {
         tracing::info!("window {}", if now { "minimized" } else { "restored" });
     }

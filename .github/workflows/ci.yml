@@ -76,7 +76,7 @@ jobs:
         run: scripts/windows-archive-check.ps1 -Exe target/${{ matrix.target }}/release/meeting-recorder-ai.exe
       # TEMPORARY: the same check must fail with v0.2.0.
       - name: v0.2.0 comparison
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && !cancelled()
         shell: pwsh
         continue-on-error: true
         env: { GH_TOKEN: "${{ github.token }}" }
