@@ -21,6 +21,7 @@ pub mod pipeline;
 pub mod push;
 pub mod redact;
 pub mod refine;
+pub mod selfcheck;
 pub mod storage;
 pub mod store;
 pub mod summarize;

@@ -60,6 +60,16 @@
 
 本地小模型在 x86 上需要支持 AVX2 的处理器；不支持时设置页会说明，并继续使用规则版分析。
 
+## 收音自检（PRD 5.14）
+
+| 项 | 代码 | 验证情况 |
+| --- | --- | --- |
+| 判定规则、静音告警 | `crates/core/src/selfcheck.rs`，用例在 `resources/selfcheck_cases.json`（网页版共用） | 单测 |
+| 桌面版自检流程 | `src-tauri/src/selfcheck.rs`、`src-tauri/src/audio/tone.rs` | 用模拟设备的单测；没有在 Windows / macOS 真机上测过声卡、权限弹窗和设置页链接 |
+| 界面 | `ui/src/components/SelfCheck.tsx` | 用模拟后端在 Chromium 里检查过 |
+
+“音量过低”的阈值是估计值，要用真实录音校准。
+
 ## 已知问题
 
 1. Whisper-tiny 语种识别会把印地语判成乌尔都语（两者口语几乎相同），导致走错引擎。可选方案：换更大的语种识别模型，或在会议内对 hi/ur 做多数投票。M0 评测时定。

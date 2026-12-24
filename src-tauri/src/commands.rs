@@ -199,6 +199,8 @@ pub struct RecordingStatus {
     meeting_id: String,
     elapsed_ms: i64,
     paused: bool,
+    /// Tracks that are not being recorded: the person chose to go on without them (C5).
+    missing: Vec<TrackKind>,
 }
 
 #[tauri::command(async)]
@@ -207,6 +209,7 @@ pub fn recording_status(state: State<AppState>) -> Option<RecordingStatus> {
         meeting_id: r.meeting_id.clone(),
         elapsed_ms: r.elapsed_ms(),
         paused: r.is_paused(),
+        missing: r.missing(),
     })
 }
 
@@ -229,10 +232,15 @@ pub struct StartResult {
     meeting_id: String,
     /// Why system audio is not being captured, if it is not.
     system_error: Option<String>,
+    /// Why the microphone is not being captured, if it is not.
+    mic_error: Option<String>,
 }
 
 #[tauri::command]
 pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: StartArgs) -> CmdResult<StartResult> {
+    // Ends a running self-check and keeps a new one out until recording has started.
+    let mut check = state.check.lock().unwrap();
+    check.take();
     if state.recorder.lock().unwrap().is_some() {
         return Err("already recording".into());
     }
@@ -277,10 +285,10 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: S
         let _ = state.db.lock().unwrap().delete_meeting(&meeting.id);
         err(e)
     })?;
-    let system_error = rec.system_error.clone();
+    let (system_error, mic_error) = (rec.system_error.clone(), rec.mic_error.clone());
     *state.recorder.lock().unwrap() = Some(rec);
     crate::tray::set_recording(&app, true);
-    Ok(StartResult { meeting_id: meeting.id, system_error })
+    Ok(StartResult { meeting_id: meeting.id, system_error, mic_error })
 }
 
 #[tauri::command(async)]

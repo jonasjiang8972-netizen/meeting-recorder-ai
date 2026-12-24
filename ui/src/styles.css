@@ -115,3 +115,10 @@ html.overlay-window, html.overlay-window body { background: transparent; overflo
 .overlay-bar label { display: flex; gap: 4px; align-items: center; }
 .overlay-bar input { width: 70px; padding: 0; }
 .overlay-bar button { border: none; background: transparent; color: #fff; font-size: 16px; padding: 0 4px; }
+
+/* Audio self-check (PRD 5.14). */
+.check-track { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.check-track .meter { flex: 1; }
+.check-steps { margin: 0; white-space: pre-line; line-height: 1.6; }
+.check-now { margin: 0; font-weight: 600; min-height: 1.5em; }
+.badge.ok { background: var(--dict); color: var(--me); }

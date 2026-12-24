@@ -11,6 +11,7 @@ mod keychain;
 mod live;
 mod logfile;
 mod local_ai;
+mod selfcheck;
 mod speakers;
 mod models;
 mod overlay;
@@ -195,6 +196,10 @@ pub fn run() {
             local_ai::local_minutes_run,
             overlay::overlay_open,
             overlay::overlay_close,
+            selfcheck::selfcheck_start,
+            selfcheck::selfcheck_cancel,
+            selfcheck::audio_devices,
+            selfcheck::open_sound_settings,
             push_cmds::push_targets,
             push_cmds::push_save_webhook,
             push_cmds::push_save_mail,
