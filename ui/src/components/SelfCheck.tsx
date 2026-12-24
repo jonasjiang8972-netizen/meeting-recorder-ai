@@ -13,6 +13,7 @@ type Event = { id: number } & (
   | { type: "level"; track: TrackKind; db: number }
   | { type: "device"; track: TrackKind; name: string }
   | { type: "result"; track: TrackKind; verdict: Verdict; detail: string }
+  | { type: "restart" }
   | { type: "done" }
 );
 type Devices = Record<TrackKind, string | null>;
@@ -82,6 +83,10 @@ export default function SelfCheck({ platform, canStart, onStart, onClose }: { pl
       else if (e.type === "result") {
         if (inMeetingMode.current) setMeeting(e.verdict);
         else setResults((r) => ({ ...r, [e.track]: { verdict: e.verdict, detail: e.detail } }));
+      } else if (e.type === "restart") {
+        // Another device: nothing measured so far applies to it.
+        if (inMeetingMode.current) setMeeting(null);
+        else setResults({});
       } else if (e.type === "done") {
         setPhase("done");
         // The devices in use now have been checked: no need to suggest it again.

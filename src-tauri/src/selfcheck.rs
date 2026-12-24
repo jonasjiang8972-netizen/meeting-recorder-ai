@@ -26,6 +26,8 @@ pub enum CheckEvent {
     Level { track: TrackKind, db: f32 },
     Device { track: TrackKind, name: String },
     Result { track: TrackKind, verdict: Verdict, detail: String },
+    /// A device changed: earlier results no longer hold and the check starts over.
+    Restart,
     Done,
 }
 
@@ -139,7 +141,24 @@ impl Track {
     }
 }
 
+/// Opening a Bluetooth microphone can itself switch the output device, so
+/// starting over must not go on forever.
+const MAX_RESTARTS: usize = 2;
+
 fn run(mode: Mode, io: Io, stop: Arc<AtomicBool>, emit: Emit) {
+    for left in (0..=MAX_RESTARTS).rev() {
+        if attempt(mode, &io, &stop, &emit, left > 0) {
+            break;
+        }
+        emit(CheckEvent::Restart);
+    }
+    if !stop.load(Ordering::SeqCst) {
+        emit(CheckEvent::Done);
+    }
+}
+
+/// False if a device changed on the way and `may_restart`.
+fn attempt(mode: Mode, io: &Io, stop: &Arc<AtomicBool>, emit: &Emit, may_restart: bool) -> bool {
     emit(CheckEvent::Phase { phase: "starting" });
     let kinds: &[TrackKind] = if mode == Mode::Full { &TRACKS } else { &TRACKS[1..] };
     let mut tracks: Vec<Track> = Vec::new();
@@ -163,26 +182,34 @@ fn run(mode: Mode, io: Io, stop: Arc<AtomicBool>, emit: Emit) {
             }
         });
         let (tx, start) = (tx.clone(), io.start.clone());
-        starting.push(std::thread::spawn(move || {
+        // Once nobody receives, a capture that starts late is dropped right here.
+        let t = std::thread::spawn(move || {
             let _ = tx.send((i, start(kind, sink, events)));
-        }));
+        });
+        starting.push((kind, t));
         tracks.push(Track { kind, inbox, seen: Observed::default(), error: None, finished: false });
     }
     drop(tx);
     let mut captures = Vec::new();
     // Not timed: the person may be answering a permission prompt.
-    for (i, r) in rx.iter() {
-        match r {
-            Ok(h) => captures.push(h),
-            Err(e) if !stop.load(Ordering::SeqCst) => {
+    while !stop.load(Ordering::SeqCst) {
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok((_, Ok(h))) => captures.push(h),
+            Ok((i, Err(e))) => {
                 tracing::warn!("self-check {:?}: {e:#}", tracks[i].kind);
-                tracks[i].finish(start_error(&e), format!("{e:#}"), &emit);
+                tracks[i].finish(start_error(&e), format!("{e:#}"), emit);
             }
-            Err(_) => {}
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    for t in starting {
-        let _ = t.join();
+    drop(rx);
+    for (kind, t) in starting {
+        // Cancelled while the microphone prompt is open: that start can finish
+        // alone. The system tap is shared with the next recording, so wait.
+        if kind == TrackKind::System || !stop.load(Ordering::SeqCst) {
+            let _ = t.join();
+        }
     }
 
     let t0 = Instant::now();
@@ -206,7 +233,8 @@ fn run(mode: Mode, io: Io, stop: Arc<AtomicBool>, emit: Emit) {
 
     let window = Duration::from_millis(WINDOW_MS);
     let mut next = t0 + window;
-    while !stop.load(Ordering::SeqCst) && tracks.iter().any(|t| !t.finished) {
+    let mut changed = false;
+    while !stop.load(Ordering::SeqCst) && !changed && tracks.iter().any(|t| !t.finished) {
         if tone_over.is_none() {
             match tone_rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
                 Ok(r) => {
@@ -229,7 +257,15 @@ fn run(mode: Mode, io: Io, stop: Arc<AtomicBool>, emit: Emit) {
         let late = t0.elapsed() >= io.limit;
         for t in &mut tracks {
             let got = std::mem::take(&mut *t.inbox.lock().unwrap());
+            if got.changed && may_restart {
+                changed = true;
+                break;
+            }
             if got.changed {
+                // Out of restarts: what passed was the old device.
+                if t.finished {
+                    t.finish(Verdict::Pending, String::new(), emit);
+                }
                 t.seen = Observed { prompted: t.seen.prompted, ..Default::default() };
                 t.error = None;
             }
@@ -257,16 +293,14 @@ fn run(mode: Mode, io: Io, stop: Arc<AtomicBool>, emit: Emit) {
                 // A refused tap still "works" and delivers zeros.
                 v = Verdict::PermissionDenied;
             }
-            t.finish(v, detail, &emit);
+            t.finish(v, detail, emit);
         }
     }
     drop(captures);
     if let Some(t) = tone_thread {
         let _ = t.join();
     }
-    if !stop.load(Ordering::SeqCst) {
-        emit(CheckEvent::Done);
-    }
+    !changed || stop.load(Ordering::SeqCst)
 }
 
 fn spawn(mode: Mode, io: Io, emit: Emit) -> Result<Check> {
@@ -471,6 +505,66 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Ok(())
+        });
+        let c = spawn(Mode::Full, io, Arc::new(|_| {})).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let t = Instant::now();
+        drop(c);
+        assert!(t.elapsed() < Duration::from_secs(1));
+    }
+
+    /// Runs a check whose output device changes after it passed, on the first
+    /// start only or on every start. Returns restarts and the last system result.
+    fn with_device_change(always: bool) -> (usize, Verdict) {
+        let starts = Arc::new(Mutex::new(0));
+        let io = Io {
+            start: Arc::new(move |kind, sink, events| {
+                if kind == TrackKind::Mic {
+                    return Ok(source(|| Some(ROOM), sink));
+                }
+                let mut n = starts.lock().unwrap();
+                *n += 1;
+                let change = always || *n == 1;
+                if change {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(900));
+                        events(CaptureEvent::DeviceChanged { track: "system", device: "new".into() });
+                    });
+                }
+                Ok(source(move || change.then_some(0.2), sink))
+            }),
+            tone: Arc::new(|_| Ok(())),
+            limit: Duration::from_millis(1500),
+            tail: Duration::from_millis(50),
+            grace: Duration::from_millis(400),
+        };
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let l = log.clone();
+        run(Mode::Full, io, Arc::new(AtomicBool::new(false)), Arc::new(move |e| l.lock().unwrap().push(e)));
+        let log = log.lock().unwrap();
+        assert!(log.iter().any(|e| matches!(e, CheckEvent::Result { track: TrackKind::System, verdict: Verdict::Pass, .. })));
+        let last = log.iter().rev().find_map(|e| match e {
+            CheckEvent::Result { track: TrackKind::System, verdict, .. } => Some(*verdict),
+            _ => None,
+        });
+        (log.iter().filter(|e| **e == CheckEvent::Restart).count(), last.unwrap())
+    }
+
+    #[test]
+    fn new_device_does_not_inherit_the_old_result() {
+        let silent = if cfg!(target_os = "macos") { Verdict::PermissionDenied } else { Verdict::NoSignal };
+        assert_eq!(with_device_change(false), (1, silent));
+        assert_eq!(with_device_change(true), (MAX_RESTARTS, Verdict::Pending));
+    }
+
+    #[test]
+    fn cancelling_does_not_wait_for_the_microphone_prompt() {
+        let mut io = Io::real();
+        io.start = Arc::new(|kind, sink, _| {
+            if kind == TrackKind::Mic {
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            Ok(source(|| None, sink))
         });
         let c = spawn(Mode::Full, io, Arc::new(|_| {})).unwrap();
         std::thread::sleep(Duration::from_millis(200));
