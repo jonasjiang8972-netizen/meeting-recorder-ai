@@ -34,6 +34,11 @@ pub fn minutes_only_pdf(meeting: &Meeting, m: &Minutes, ui: UiLang) -> Result<Ve
     render(&meeting.title, &blocks, ui)
 }
 
+/// Any export layout, e.g. `export::translated_layout`. `ui` picks the fonts tried first.
+pub fn layout_pdf(title: &str, blocks: &[(Style, String)], ui: UiLang) -> Result<Vec<u8>> {
+    render(title, blocks, ui)
+}
+
 fn render(title: &str, blocks: &[(Style, String)], ui: UiLang) -> Result<Vec<u8>> {
     let mut fonts = Fonts::system(ui, blocks.iter().map(|b| b.1.as_str()))?;
     let mut lines: Vec<(f32, bool, f32, String)> = Vec::new(); // size, bold, space before, text

@@ -11,6 +11,7 @@ use axum::Json;
 use mra_core::ai;
 use mra_core::dict::Term;
 use mra_core::insight::{self as ins, CrossInput};
+use mra_core::learn::{self, Learned};
 use mra_core::model::{CloudPolicy, MeetingStatus};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -290,7 +291,8 @@ pub fn ensure_domain(db: &mra_core::db::Db) -> anyhow::Result<()> {
 
 pub async fn list_terms(State(state): State<Shared>) -> R<Json<Value>> {
     let db = state.db.lock().unwrap();
-    Ok(Json(json!({"terms": db.terms(GLOSSARY_DOMAIN)?})))
+    // Learned terms link to the meeting they came from.
+    Ok(Json(json!({"terms": db.terms(GLOSSARY_DOMAIN)?, "origins": learn::origins(&db, GLOSSARY_DOMAIN)?})))
 }
 
 #[derive(Deserialize)]
@@ -328,19 +330,44 @@ pub async fn add_term(State(state): State<Shared>, Json(r): Json<TermReq>) -> R<
     if db.terms(GLOSSARY_DOMAIN)?.iter().any(|t| t.term == r.term.trim()) {
         return Err(bad("this term is already in the glossary"));
     }
+    let from = r.from_meeting.clone();
     let t = make_term(format!("web:{}", uuid::Uuid::new_v4().simple()), r)?;
     db.insert_terms(std::slice::from_ref(&t))?;
+    if db.get_meeting(&from)?.is_some() {
+        db.set_term_meeting(&t.id, &from)?;
+    }
     Ok(Json(json!({"ok": true, "term": t})))
 }
 
 pub async fn update_term(State(state): State<Shared>, Path(tid): Path<String>, Json(r): Json<TermReq>) -> R<Json<Value>> {
     let mut db = state.db.lock().unwrap();
-    if !db.terms(GLOSSARY_DOMAIN)?.iter().any(|t| t.id == tid) {
-        return Err(not_found());
-    }
-    let t = make_term(tid, r)?;
+    let old = db.terms(GLOSSARY_DOMAIN)?.into_iter().find(|t| t.id == tid).ok_or_else(not_found)?;
+    let origin = db.term_meeting(&tid)?;
+    // Editing changes the words only, not where the term came from.
+    let t = Term { source: old.source, source_url: old.source_url, lang: old.lang, weight: old.weight, ..make_term(tid, r)? };
     db.insert_terms(std::slice::from_ref(&t))?;
+    if let Some((m, _)) = origin {
+        db.set_term_meeting(&t.id, &m)?;
+    }
     Ok(Json(json!({"ok": true, "term": t})))
+}
+
+#[derive(Deserialize)]
+pub struct LearnReq {
+    from: String,
+    to: String,
+}
+
+/// Adds "from is misheard for to" and records the meeting; the answer undoes it.
+pub async fn learn(State(state): State<Shared>, Path(id): Path<String>, Json(r): Json<LearnReq>) -> R<Json<Learned>> {
+    let mut db = state.db.lock().unwrap();
+    db.get_meeting(&id)?.ok_or_else(not_found)?;
+    Ok(Json(learn::learn(&mut db, &id, GLOSSARY_DOMAIN, &r.from, &r.to, "web").map_err(|e| bad(e.to_string()))?))
+}
+
+pub async fn unlearn(State(state): State<Shared>, Json(l): Json<Learned>) -> R<Json<Value>> {
+    learn::unlearn(&mut state.db.lock().unwrap(), GLOSSARY_DOMAIN, &l)?;
+    Ok(Json(json!({"ok": true})))
 }
 
 pub async fn delete_term(State(state): State<Shared>, Path(tid): Path<String>) -> R<Json<Value>> {

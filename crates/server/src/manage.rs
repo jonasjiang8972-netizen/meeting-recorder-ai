@@ -11,6 +11,7 @@ use axum::Json;
 use mra_core::export;
 use mra_core::model::*;
 use mra_core::storage;
+use mra_core::{cleanup as audio_cleanup, store, voiceprint};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -54,10 +55,7 @@ pub fn delete_meeting(state: &Shared, id: &str) -> R<()> {
         let db = state.db.lock().unwrap();
         let m = db.get_meeting(id)?.ok_or_else(not_found)?;
         db.delete_meeting(id)?;
-        db.conn.execute("DELETE FROM web_speakers WHERE meeting_id=?1", [id])?;
-        db.conn.execute("DELETE FROM web_meta WHERE meeting_id=?1", [id])?;
-        crate::translate::clear(&db.conn, id)?;
-        crate::live::clear(&db.conn, id)?;
+        store::delete_meeting(&db, id)?;
         db.conn.execute("DELETE FROM settings WHERE key=?1", [format!("analysis:{id}")])?;
         m.folder
     };
@@ -114,6 +112,7 @@ pub fn retranscribe(state: &Shared, id: &str) -> R<()> {
         tx.execute("UPDATE web_meta SET error='' WHERE meeting_id=?1", [id])?;
         tx.execute("UPDATE meetings SET status='transcribing' WHERE id=?1", [id])?;
         tx.commit()?;
+        voiceprint::reset_matches(&db, id)?;
     }
     state.set_progress(id, "queued", 0, 1);
     state.jobs.send(id.to_string())?;
@@ -172,14 +171,23 @@ pub async fn edit_segment(State(state): State<Shared>, Path((id, seg)): Path<(St
     if text.is_empty() {
         return Err(bad("empty text"));
     }
+    let learn = state.prefs().glossary_learn;
     let db = state.db.lock().unwrap();
-    let owner: Option<String> = db.conn.query_row("SELECT meeting_id FROM segments WHERE id=?1", [seg], |r| r.get(0)).ok();
-    if owner.as_deref() != Some(id.as_str()) {
-        return Err(not_found());
-    }
+    let old: Option<(String, String)> =
+        db.conn.query_row("SELECT meeting_id,text_final FROM segments WHERE id=?1", [seg], |r| Ok((r.get(0)?, r.get(1)?))).ok();
+    let Some((_, old)) = old.filter(|o| o.0 == id) else { return Err(not_found()) };
     db.update_segment_user(seg, text)?;
     db.reindex_meeting(&id)?;
-    Ok(Json(json!({"ok": true})))
+    // What the glossary could learn from this edit (PRD 5.15 W5).
+    let suggest = mra_core::dict::suggest_term(&old, text).filter(|_| learn);
+    let known = |(from, to): &(String, String)| -> anyhow::Result<bool> {
+        Ok(db.terms(crate::insight::GLOSSARY_DOMAIN)?.iter().any(|t| t.term == *to && t.aliases.contains(from)))
+    };
+    let suggest = match suggest {
+        Some(s) if !known(&s)? => json!({"from": s.0, "to": s.1}),
+        _ => Value::Null,
+    };
+    Ok(Json(json!({"ok": true, "learn": suggest})))
 }
 
 pub async fn delete_audio_one(State(state): State<Shared>, Path(id): Path<String>) -> R<Json<Value>> {
@@ -249,9 +257,20 @@ fn default_fmts() -> String {
 
 /// Several meetings as one zip, one folder per meeting.
 pub async fn export_zip(State(state): State<Shared>, Query(q): Query<ZipQ>) -> R<Response> {
-    let fmts: Vec<&str> = q.fmt.split(',').filter(|f| matches!(*f, "md" | "txt" | "docx")).collect();
+    let _one = state.heavy.lock().await;
+    let st = state.clone();
+    let zip = tokio::task::spawn_blocking(move || build_zip(&st, &q)).await??;
+    let date = chrono::Local::now().format("%Y-%m-%d");
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"meetings_{date}.zip\""))
+        .body(Body::from(zip))?)
+}
+
+fn build_zip(state: &Shared, q: &ZipQ) -> R<Vec<u8>> {
+    let fmts: Vec<&str> = q.fmt.split(',').filter(|f| matches!(*f, "md" | "txt" | "docx" | "pdf")).collect();
     if fmts.is_empty() {
-        return Err(bad("fmt must list md, txt or docx"));
+        return Err(bad("fmt must list md, txt, docx or pdf"));
     }
     let ids: Vec<&str> = q.ids.split(',').filter(|s| !s.is_empty()).take(500).collect();
     let mut buf = std::io::Cursor::new(Vec::new());
@@ -268,15 +287,15 @@ pub async fn export_zip(State(state): State<Shared>, Query(q): Query<ZipQ>) -> R
             let plain = crate::api::ExportQ::default();
             let tl = crate::api::ExportQ { lang: q.lang.clone(), mode: q.mode.clone() };
             // With a language: the original plus, where one exists, the translation.
-            let has_tl = !q.lang.is_empty() && !crate::translate::for_export(&state, id, &q.lang)?.0.is_empty();
+            let has_tl = !q.lang.is_empty() && !crate::translate::for_export(state, id, &q.lang)?.0.is_empty();
             for f in &fmts {
                 for eq in [Some(&plain), has_tl.then_some(&tl)].into_iter().flatten() {
-                    let (bytes, _, ext, name) = crate::api::render_export(&state, id, f, eq)?;
+                    let (bytes, _, ext, name) = crate::api::render_export(state, id, f, eq)?;
                     zw.start_file(format!("{dir}/{name}.{ext}"), opt)?;
                     zw.write_all(&bytes)?;
                 }
             }
-            let caps = crate::live::txt(&state, id)?;
+            let caps = crate::live::txt(state, id)?;
             if !caps.is_empty() {
                 zw.start_file(format!("{dir}/{dir}_live.txt"), opt)?;
                 zw.write_all(caps.as_bytes())?;
@@ -284,11 +303,7 @@ pub async fn export_zip(State(state): State<Shared>, Query(q): Query<ZipQ>) -> R
         }
         zw.finish()?;
     }
-    let date = chrono::Local::now().format("%Y-%m-%d");
-    Ok(Response::builder()
-        .header(header::CONTENT_TYPE, "application/zip")
-        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"meetings_{date}.zip\""))
-        .body(Body::from(buf.into_inner()))?)
+    Ok(buf.into_inner())
 }
 
 #[derive(Deserialize)]
@@ -413,8 +428,77 @@ pub async fn cleanup(State(state): State<Shared>, Json(c): Json<Cleanup>) -> R<J
     Ok(Json(json!({"count": done, "bytes": bytes})))
 }
 
-pub async fn put_prefs(State(state): State<Shared>, Json(p): Json<Prefs>) -> R<Json<Value>> {
-    let p = Prefs { audio_kbps: p.audio_kbps.clamp(8, 64), ..p };
-    state.db.lock().unwrap().set_setting("web:prefs", &serde_json::to_string(&p)?)?;
+/// Only the fields sent are changed.
+#[derive(Deserialize)]
+pub struct PrefsPatch {
+    keep_audio: Option<bool>,
+    audio_kbps: Option<u32>,
+    redact: Option<bool>,
+    redact_words: Option<Vec<String>>,
+    glossary_learn: Option<bool>,
+}
+
+fn save_prefs(state: &Shared, change: impl FnOnce(&mut Prefs)) -> R<()> {
+    let db = state.db.lock().unwrap();
+    let mut p: Prefs = db.get_setting("web:prefs")?.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+    change(&mut p);
+    Ok(db.set_setting("web:prefs", &serde_json::to_string(&p)?)?)
+}
+
+pub async fn put_prefs(State(state): State<Shared>, Json(n): Json<PrefsPatch>) -> R<Json<Value>> {
+    save_prefs(&state, |p| {
+        p.keep_audio = n.keep_audio.unwrap_or(p.keep_audio);
+        p.audio_kbps = n.audio_kbps.unwrap_or(p.audio_kbps).clamp(8, 64);
+        p.redact = n.redact.unwrap_or(p.redact);
+        p.glossary_learn = n.glossary_learn.unwrap_or(p.glossary_learn);
+        if let Some(w) = n.redact_words {
+            let mut w: Vec<String> = w.iter().map(|x| x.trim().chars().take(60).collect()).filter(|x: &String| !x.is_empty()).collect();
+            w.sort();
+            w.dedup();
+            w.truncate(500);
+            p.redact_words = w;
+        }
+    })?;
     Ok(Json(json!({"ok": true})))
+}
+
+// ---------------- audio cleanup after N days (PRD 5.15 W6) ----------------
+
+/// Deletes the audio that is due, if the cleanup is on.
+pub fn auto_cleanup(state: &Shared) -> anyhow::Result<usize> {
+    let Some(days) = state.prefs().audio_keep_days else { return Ok(0) };
+    let now = chrono::Utc::now().timestamp_millis();
+    audio_cleanup::run(&state.db, &audio_root(state), days, now, &|id| state.is_busy(id))
+}
+
+#[derive(Deserialize)]
+pub struct DaysQ {
+    days: i64,
+}
+
+/// What turning the cleanup on with `days` would delete now.
+pub async fn auto_cleanup_preview(State(state): State<Shared>, Query(q): Query<DaysQ>) -> R<Json<Value>> {
+    let now = chrono::Utc::now().timestamp_millis();
+    let due = audio_cleanup::due(&state.db, &audio_root(&state), q.days, now, &|id| state.is_busy(id)).map_err(|e| bad(e.to_string()))?;
+    Ok(Json(json!({"meetings": due.len(), "bytes": due.iter().map(|d| d.bytes).sum::<u64>()})))
+}
+
+#[derive(Deserialize)]
+pub struct SetDays {
+    /// null: keep audio for good.
+    days: Option<i64>,
+}
+
+/// Saves the setting and applies it at once.
+pub async fn set_auto_cleanup(State(state): State<Shared>, Json(r): Json<SetDays>) -> R<Json<Value>> {
+    if let Some(d) = r.days {
+        audio_cleanup::check_days(d).map_err(|e| bad(e.to_string()))?;
+    }
+    save_prefs(&state, |p| p.audio_keep_days = r.days)?;
+    let n = tokio::task::spawn_blocking(move || auto_cleanup(&state)).await??;
+    Ok(Json(json!({"ok": true, "meetings": n})))
+}
+
+pub async fn cleanup_log(State(state): State<Shared>) -> R<Json<Value>> {
+    Ok(Json(json!(audio_cleanup::log(&state.db.lock().unwrap())?)))
 }

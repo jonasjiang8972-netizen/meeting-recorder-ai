@@ -13,26 +13,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
-pub const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS web_translations (
-    meeting_id TEXT NOT NULL,
-    lang TEXT NOT NULL,
-    line_no INTEGER NOT NULL,
-    text TEXT NOT NULL,
-    src_hash TEXT NOT NULL,
-    PRIMARY KEY (meeting_id, lang, line_no)
-);
-CREATE TABLE IF NOT EXISTS web_translation_minutes (
-    meeting_id TEXT NOT NULL,
-    lang TEXT NOT NULL,
-    minutes_json TEXT NOT NULL,
-    src_hash TEXT NOT NULL,
-    model TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL,
-    PRIMARY KEY (meeting_id, lang)
-);
-"#;
-
 /// A running or failed translation of one meeting.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct TlProgress {

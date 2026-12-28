@@ -801,12 +801,7 @@ pub fn speaker_merge(state: State<AppState>, id: String, from: String, into: Str
     {
         let db = state.db.lock().unwrap();
         store::merge_speakers(&db, &id, &from, &into).map_err(err)?;
-        let key = format!("analysis:{id}");
-        let old = db.get_setting(&key).map_err(err)?.and_then(|s| serde_json::from_str::<mra_core::analyzer::Analysis>(&s).ok());
-        if let Some(mut a) = old {
-            a.talk_time = mra_core::analyzer::analyze(&db.segments(&id).map_err(err)?, None, ui).talk_time;
-            db.set_setting(&key, &serde_json::to_string(&a).map_err(err)?).map_err(err)?;
-        }
+        mra_core::analyzer::refresh_talk_time(&db, &id, ui).map_err(err)?;
     }
     crate::commands::write_archive(&state, &id);
     Ok(())

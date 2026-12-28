@@ -1,5 +1,4 @@
-//! Audio decoding (ffmpeg), WAV encoding for cloud ASR, chunking at quiet
-//! points, and a pitch-based male/female voice estimate.
+//! Audio decoding (ffmpeg), WAV encoding for cloud ASR, chunking at quiet points.
 
 use anyhow::{bail, Context, Result};
 use std::path::Path;
@@ -20,6 +19,45 @@ pub async fn decode_16k_mono(path: &Path) -> Result<Vec<f32>> {
         bail!("ffmpeg failed: {}", String::from_utf8_lossy(&out.stderr).trim());
     }
     Ok(out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
+}
+
+/// Decodes only the given stretches (sample positions at 16 kHz, in order), so
+/// taking one speaker out of a 2-hour recording needs little memory.
+pub async fn decode_spans(path: &Path, spans: &[(usize, usize)]) -> Result<Vec<Vec<f32>>> {
+    use tokio::io::AsyncReadExt;
+    let mut child = tokio::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .context("ffmpeg not found: install ffmpeg")?;
+    let mut pipe = child.stdout.take().context("ffmpeg output")?;
+    let end = spans.iter().map(|s| s.1).max().unwrap_or(0);
+    let mut out: Vec<Vec<f32>> = vec![Vec::new(); spans.len()];
+    // `at`: position of the first sample in `buf`; `buf` may end inside a sample.
+    let (mut buf, mut have, mut at) = (vec![0u8; 256 * 1024], 0usize, 0usize);
+    while at < end {
+        let n = pipe.read(&mut buf[have..]).await?;
+        if n == 0 {
+            break;
+        }
+        have += n;
+        let whole = have / 4;
+        let sample = |i: usize| f32::from_le_bytes([buf[4 * i], buf[4 * i + 1], buf[4 * i + 2], buf[4 * i + 3]]);
+        for (o, (a, b)) in out.iter_mut().zip(spans) {
+            o.extend(((*a).max(at)..(*b).min(at + whole)).map(|i| sample(i - at)));
+        }
+        buf.copy_within(whole * 4..have, 0);
+        have -= whole * 4;
+        at += whole;
+    }
+    if at == 0 {
+        bail!("ffmpeg could not read the audio");
+    }
+    Ok(out)
 }
 
 /// Re-encodes to mono Opus in Ogg (speech-tuned, ~11 MB per hour at 24 kbps).
@@ -96,56 +134,6 @@ pub fn split_at_quiet(samples: &[f32], sr: u32, max_s: f32) -> Vec<(usize, usize
     out
 }
 
-/// Median fundamental frequency (Hz) of voiced 40 ms frames, by
-/// autocorrelation in the 70–350 Hz range. None if too little voiced audio.
-pub fn median_pitch(samples: &[f32], sr: u32) -> Option<f32> {
-    let frame = (sr as usize) * 40 / 1000;
-    let min_lag = sr as usize / 350;
-    let max_lag = sr as usize / 70;
-    let mut pitches = Vec::new();
-    let mut i = 0;
-    while i + frame + max_lag <= samples.len() && pitches.len() < 2000 {
-        let x = &samples[i..i + frame + max_lag];
-        let energy: f32 = x[..frame].iter().map(|v| v * v).sum::<f32>() / frame as f32;
-        if energy > 1e-4 {
-            let r0: f32 = x[..frame].iter().map(|v| v * v).sum();
-            let rs: Vec<f32> = (min_lag..=max_lag).map(|lag| (0..frame).map(|k| x[k] * x[k + lag]).sum::<f32>() / r0).collect();
-            let peak = rs.iter().cloned().fold(0.0f32, f32::max);
-            // Smallest lag that is a local peak close to the global one: avoids
-            // picking a sub-harmonic (2x, 3x the period).
-            let mut best = 0.0f32;
-            let mut best_lag = 0;
-            for i in 1..rs.len().saturating_sub(1) {
-                if rs[i] >= 0.9 * peak && rs[i] >= rs[i - 1] && rs[i] >= rs[i + 1] {
-                    best = rs[i];
-                    best_lag = min_lag + i;
-                    break;
-                }
-            }
-            let r0 = 1.0;
-            if best_lag > 0 && best / r0 > 0.5 {
-                pitches.push(sr as f32 / best_lag as f32);
-            }
-        }
-        i += frame;
-    }
-    if pitches.len() < 10 {
-        return None;
-    }
-    pitches.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    Some(pitches[pitches.len() / 2])
-}
-
-/// "male" / "female" / "" from median pitch. Typical adult male F0 is
-/// 85–155 Hz and female 165–255 Hz; the gap in between stays unlabelled.
-pub fn gender_from_pitch(f0: Option<f32>) -> &'static str {
-    match f0 {
-        Some(f) if f < 160.0 => "male",
-        Some(f) if f > 170.0 => "female",
-        _ => "",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,17 +145,6 @@ mod tests {
                 0.3 * (2.0 * std::f32::consts::PI * hz * t).sin() + 0.1 * (4.0 * std::f32::consts::PI * hz * t).sin()
             })
             .collect()
-    }
-
-    #[test]
-    fn pitch_and_gender() {
-        let f = median_pitch(&tone(120.0, 2.0), SR).unwrap();
-        assert!((f - 120.0).abs() < 5.0, "{f}");
-        assert_eq!(gender_from_pitch(Some(f)), "male");
-        let f = median_pitch(&tone(220.0, 2.0), SR).unwrap();
-        assert!((f - 220.0).abs() < 8.0, "{f}");
-        assert_eq!(gender_from_pitch(Some(f)), "female");
-        assert_eq!(median_pitch(&vec![0.0; 32000], SR), None);
     }
 
     #[test]
@@ -184,6 +161,19 @@ mod tests {
         let cut = parts[0].1 as f32 / 16000.0;
         assert!((8.5..=8.7).contains(&cut), "{cut}");
         assert_eq!(parts[1].1, s.len());
+    }
+
+    #[tokio::test]
+    async fn spans_match_a_full_decode() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.wav");
+        std::fs::write(&p, wav_bytes(&tone(200.0, 12.0), SR)).unwrap();
+        let all = decode_16k_mono(&p).await.unwrap();
+        let spans = [(100, 9_000), (70_001, 140_003), (all.len() - 5, all.len() + 50), (900_000, 900_010)];
+        let got = decode_spans(&p, &spans).await.unwrap();
+        for (g, (a, b)) in got.iter().zip(spans) {
+            assert_eq!(g[..], all[a.min(all.len())..b.min(all.len())]);
+        }
     }
 
     #[test]
