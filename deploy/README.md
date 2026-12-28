@@ -84,7 +84,7 @@ docker compose -f deploy/docker-compose.yml logs -f app   # 首次启动会下�
 ## 不用 Docker
 
 ```bash
-sudo apt install ffmpeg
+sudo apt install ffmpeg fonts-noto-cjk   # 字体用于导出 PDF，约 90 MB
 cargo build --release -p mra-server
 MRA_SERVER_BIN=target/release/mra-server deploy/download-models.sh lite ./models
 MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-server
@@ -99,6 +99,8 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 - 每场会议可以选“仅本地”（不调用任何大模型），默认允许用你的 Key。
 - 发给大模型的只有文字；`MRA_ASR=cloud` 时音频会发给你配置的 ASR 服务商。
 - API Key 存在服务器的 SQLite 里（界面只显示末 4 位），也可以用环境变量 `MRA_LLM_API_KEY` 传入。
+- 发给大模型前默认把电话、邮箱、金额和你自定义的词换成代号，返回后在服务器上还原。纠错、纪要、翻译、问答和项目汇总都生效，可在“设置 → 隐私与脱敏”关掉。限制：中文数字金额（如“一百万”）不会隐藏；译文里被隐藏的内容保持原文；`MRA_ASR=cloud` 时发出去的音频不脱敏。
+- 声纹、群机器人地址和邮箱授权码用 AES-256-GCM 加密后存进数据库。密钥在数据目录的 `secret.key`（仅服务用户可读），或用环境变量 `MRA_SECRET_KEY` 指定。备份时请把 `secret.key` 和数据库分开存放；丢了密钥只需重新填写这些内容，会议不受影响。
 
 ## 配置项
 
@@ -113,11 +115,12 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 | `MRA_UI_LANG` | `zh` | 界面、说话人标签和纪要的语言：`zh` / `ja` / `en` |
 | `MRA_MAX_MINUTES` | lite 120 / full 480 | 单场录音上限 |
 | `MRA_THREADS` | 可用核数（按 CPU 配额算；lite 最多 4，full 最多 8） | 转写和说话人分离用的线程数 |
+| `MRA_SECRET_KEY` | 空 | 加密声纹、群机器人地址和邮箱授权码的密钥。为空时自动生成 `secret.key` |
 | `MRA_KEEP_MODELS` | `on` | 模型常驻内存（启动后预加载，处理完不释放）。`off` 时每场会议后释放，空闲内存约 60 MB，但每场多花加载时间 |
 
 ## 接口
 
-网页用的 JSON 接口也可以直接调用（先 `POST /api/login` 拿 cookie）：`GET/POST /api/meetings`（multipart：`file` 或 `mic` + `system`，`title`，`num_speakers`，`cloud_policy`）、`GET /api/meetings/{id}`、`GET /api/meetings/{id}/export/{md|docx|txt}`、`PUT /api/meetings/{id}/speakers`、`POST /api/meetings/{id}/reprocess`、`GET/PUT /api/settings`。
+网页用的 JSON 接口也可以直接调用（先 `POST /api/login` 拿 cookie）：`GET/POST /api/meetings`（multipart：`file` 或 `mic` + `system`，`title`，`num_speakers`，`cloud_policy`）、`GET /api/meetings/{id}`、`GET /api/meetings/{id}/export/{md|docx|pdf|txt}`、`PUT /api/meetings/{id}/speakers`、`POST /api/meetings/{id}/reprocess`、`GET/PUT /api/settings`。
 
 ## 已知限制
 
@@ -126,12 +129,12 @@ MRA_PASSWORD=xxx MRA_MODELS_DIR=./models MRA_DATA_DIR=./data target/release/mra-
 - 开始录音前可在“新会议”页点“收音自检”，15 秒内确认麦克风和对方声音都能录到；音量只在浏览器里计算，不发给服务器。
 - 浏览器录“会议标签页声音”只在 Chrome / Edge 桌面版可用（共享时勾选“分享标签页音频”）；Safari 和手机浏览器只能录麦克风。
 - 处理完成前不支持实时字幕。
-- 行业词库、纪要模板还没有网页入口（核心库已支持）。
+- 内置行业词库还没有网页入口（可以在“词库”页导入自己的 CSV）。
 
 ## 管理与存储
 
-- **会议库**：搜索（标题、转写、纪要、标签）、按状态/标签/语言/有无音频筛选、按时间/时长/占用/标题排序；勾选后可批量加减标签、打包导出（Word/Markdown/TXT 的 zip）、重新生成纪要、重新转写、删除音频、删除会议。
-- **会议详情**：改标题和标签、回放音频（点时间戳跳转，播放时高亮当前句）、逐句修改转写、改说话人名称；“文件与占用”页列出音频、转写、纪要和各导出格式的大小。
+- **会议库**：搜索（标题、转写、纪要、标签）、按状态/标签/语言/有无音频筛选、按时间/时长/占用/标题排序；勾选后可批量加减标签、打包导出（Word/PDF/Markdown/TXT 的 zip）、重新生成纪要、重新转写、删除音频、删除会议。
+- **会议详情**：改标题和标签、回放音频（点时间戳跳转，播放时高亮当前句）、逐句修改转写、改说话人名称、合并说话人；“文件与占用”页列出音频、转写、纪要和各导出格式的大小。
 - **存储空间**：会议数、录音小时、应用占用、磁盘剩余；音频/转写/纪要/数据库/模型的占比；全部导出后的大小；占用最大的会议；按天数清理旧音频、清理失败会议（先预览再执行）。
 
 ## 处理速度
@@ -177,6 +180,15 @@ vmstat 1 10
 - **词库**（左侧导航）：手动添加、编辑、删除，或导入/导出 CSV（列：term, aliases, lang, note, source_url，别名用 | 分隔）。词库用于转写精修和词典纠错。
 - **风险与分歧**：只描述发生了什么，不给人贴情绪标签；面试和一对一模板默认不含这一项。
 - 数据库会自动升级到 v3，升级前在 `data/backups/` 留一份备份。
+
+## 认人、PDF、发送纪要和自动清理
+
+- **跨会议认人**：在逐字稿里点说话人，填姓名并勾选“记住这个人”（需确认已取得本人同意）。以后的会议会自动显示姓名，并标出“自动识别”。默认没有任何声纹；需要会议保留了录音；以前的会议重新转写后才会识别。在“设置 → 跨会议认人”可以关闭、逐个或全部删除。
+- **合并说话人**：点说话人，选“合并到…”，逐字稿和发言时长一起更新。
+- **PDF**：会议页和批量导出都可以选 PDF。Docker 镜像自带字体；直接跑程序的服务器要先装 `fonts-noto-cjk`，装好后重启服务。同一时间只生成一份，避免占满小服务器的内存。
+- **发送纪要**：在“设置 → 发送纪要”配置飞书、钉钉、Slack 群机器人或邮箱（465 或 587 端口，多数云服务器封禁 25 端口）。每次发送前先预览并确认，失败自动重试，可手动重发。“仅本地”会议不能发送。飞书和钉钉机器人如果设了 IP 白名单，要加上服务器的公网 IP。
+- **词库自学习**：手动改逐字稿后会提示“加入词库”，可撤销，词条能跳回来源会议。
+- **录音自动清理**：在“存储空间”设置保留天数，默认关闭。只删录音，逐字稿和纪要保留；处理中和失败的会议不清理。
 
 ## 小服务器提速（1 核 2G）
 

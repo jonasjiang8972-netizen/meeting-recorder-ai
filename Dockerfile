@@ -15,7 +15,8 @@ RUN if ls /vendor/*.tar.bz2 >/dev/null 2>&1; then export SHERPA_ONNX_ARCHIVE_DIR
     cargo build --release -p mra-server && strip target/release/mra-server
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl bzip2 tini \
+# fonts-noto-cjk (~90 MB): Chinese, Japanese and Korean text in PDF exports.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates curl bzip2 tini fonts-noto-cjk \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/mra-server /usr/local/bin/mra-server
 COPY deploy/entrypoint.sh deploy/download-models.sh deploy/setup.sh /usr/local/bin/
