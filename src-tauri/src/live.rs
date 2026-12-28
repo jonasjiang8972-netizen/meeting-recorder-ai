@@ -13,7 +13,7 @@ use mra_core::store::{self, Caption};
 use serde::Serialize;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 
 #[derive(Serialize, Clone)]
 pub struct CaptionTranslation {
@@ -26,7 +26,7 @@ pub struct CaptionTranslation {
 
 /// Wraps the recorder's event sink so new sentences become captions.
 /// `lang`: target language to translate into, None for captions only.
-pub fn wrap(app: &AppHandle, meeting_id: &str, lang: Option<String>, local_only: bool, inner: Emit) -> Emit {
+pub fn wrap<R: Runtime>(app: &AppHandle<R>, meeting_id: &str, lang: Option<String>, local_only: bool, inner: Emit) -> Emit {
     let lang = if local_only { None } else { lang.filter(|l| mra_core::translate::target_name(l).is_some()) };
     let seq = Arc::new(AtomicI64::new(0));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<(i64, Segment)>();

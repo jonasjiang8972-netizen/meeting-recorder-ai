@@ -289,13 +289,7 @@ pub struct ActionsReq {
 pub async fn put_actions(State(state): State<Shared>, Path(id): Path<String>, Json(r): Json<ActionsReq>) -> R<Json<Value>> {
     let db = state.db.lock().unwrap();
     db.get_meeting(&id)?.ok_or_else(not_found)?;
-    let cur = ai::sections(&db, &id)?.into_iter().find(|s| s.section == "actions");
-    let (tid, model, hash) = match cur {
-        Some(s) => (s.template_id, s.model, s.src_hash),
-        None => (ai::DEFAULT_TEMPLATE.into(), String::new(), ai::transcript_hash(&db.segments(&id)?)),
-    };
-    let items: Vec<ActionItem> = r.items.into_iter().filter(|a| !a.task.trim().is_empty()).collect();
-    ai::save_section(&db, &id, "actions", &tid, &serde_json::to_value(&items)?, &model, &hash, true)?;
+    ai::save_edited_actions(&db, &id, r.items)?;
     Ok(Json(json!({"ok": true})))
 }
 

@@ -670,13 +670,7 @@ pub fn term_origin(state: State<AppState>, domain_id: String) -> CmdResult<std::
 
 #[tauri::command(async)]
 pub fn set_action_done(state: State<AppState>, meeting_id: String, index: usize, done: bool) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    let (_, provider, model, mut m) = db.latest_summary(&meeting_id).map_err(err)?.ok_or("no minutes")?;
-    if let Some(a) = m.action_items.get_mut(index) {
-        a.done = done;
-    }
-    db.insert_summary(&meeting_id, &provider, &model, &m).map_err(err)?;
-    Ok(())
+    mra_core::ai::set_action_done(&state.db.lock().unwrap(), &meeting_id, index, done).map_err(err)
 }
 
 // ---------------------------------------------------------------- export
