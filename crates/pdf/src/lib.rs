@@ -5,6 +5,7 @@
 //! font that has it, so mixed Chinese, Japanese, Korean and Latin text works.
 
 mod fonts;
+pub use fonts::NO_FONT;
 
 use anyhow::{anyhow, Result};
 use fonts::Fonts;

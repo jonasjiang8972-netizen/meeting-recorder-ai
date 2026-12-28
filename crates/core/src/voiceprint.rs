@@ -6,14 +6,11 @@
 //! caller's job (mra-asr); this module seals, stores and matches.
 
 use crate::db::Db;
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
-use anyhow::{anyhow, ensure, Result};
-use rand::RngCore;
+use crate::store::{self, Speaker};
+pub use crate::sealed::{new_key, Key};
+use anyhow::{ensure, Result};
 use rusqlite::params;
 use serde::Serialize;
-
-pub type Key = [u8; 32];
 
 /// Lowest cosine similarity accepted as the same person. On ERes2Net
 /// (examples/voiceprint.rs, 4 speakers) one person's clips scored 0.47-0.78,
@@ -22,12 +19,6 @@ pub type Key = [u8; 32];
 pub const MIN_SCORE: f32 = 0.50;
 /// How far the best person must be ahead of the second best.
 pub const MIN_MARGIN: f32 = 0.10;
-
-pub fn new_key() -> Key {
-    let mut k = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut k);
-    k
-}
 
 /// A stored person as shown in the UI: never the voiceprint itself.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -39,22 +30,12 @@ pub struct Known {
 }
 
 fn seal(key: &Key, id: &str, v: &[f32]) -> Result<Vec<u8>> {
-    let mut nonce = [0u8; 12];
-    rand::rngs::OsRng.fill_bytes(&mut nonce);
     let plain: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()).collect();
-    // The id is authenticated too, so a sealed voice cannot be moved to another person.
-    let body = Aes256Gcm::new(key.into())
-        .encrypt(Nonce::from_slice(&nonce), Payload { msg: &plain, aad: id.as_bytes() })
-        .map_err(|_| anyhow!("voiceprint encryption failed"))?;
-    Ok([nonce.as_slice(), &body].concat())
+    crate::sealed::seal(key, id, &plain)
 }
 
 fn open(key: &Key, id: &str, sealed: &[u8]) -> Result<Vec<f32>> {
-    ensure!(sealed.len() > 12, "damaged voiceprint");
-    let (nonce, body) = sealed.split_at(12);
-    let plain = Aes256Gcm::new(key.into())
-        .decrypt(Nonce::from_slice(nonce), Payload { msg: body, aad: id.as_bytes() })
-        .map_err(|_| anyhow!("voiceprint cannot be decrypted"))?;
+    let plain = crate::sealed::open(key, id, sealed)?;
     Ok(plain.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect())
 }
 
@@ -177,6 +158,37 @@ pub fn matches(db: &Db, meeting_id: &str) -> Result<Vec<(String, i64, f32)>> {
 pub fn clear_match(db: &Db, meeting_id: &str, track: &str, idx: i64) -> Result<()> {
     db.conn.execute("DELETE FROM speaker_matches WHERE meeting_id=?1 AND track=?2 AND idx=?3", params![meeting_id, track, idx])?;
     Ok(())
+}
+
+/// Names the meeting's speakers that match a known voice; returns how many.
+pub fn apply(db: &Db, id: &str, known: &[(Known, Vec<f32>)], found: &[(Speaker, Vec<f32>)]) -> Result<usize> {
+    let speakers: Vec<Vec<f32>> = found.iter().map(|f| f.1.clone()).collect();
+    let voices: Vec<Vec<f32>> = known.iter().map(|k| k.1.clone()).collect();
+    let mut n = 0;
+    for (s, k, score) in match_speakers(&speakers, &voices) {
+        let (sp, who) = (&found[s].0, &known[k].0);
+        // Fails if someone in this meeting already has the name; then it stays as it is.
+        if store::rename_speaker(db, id, &sp.name, &who.name).is_ok() {
+            save_match(db, id, &sp.track, sp.idx, &who.id, score)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// Forgets earlier recognition results of a meeting; speakers are numbered anew.
+pub fn reset_matches(db: &Db, meeting_id: &str) -> Result<()> {
+    db.conn.execute("DELETE FROM speaker_matches WHERE meeting_id=?1", [meeting_id])?;
+    Ok(())
+}
+
+/// Speakers of a meeting named automatically: name -> score.
+pub fn matched_names(db: &Db, meeting_id: &str) -> Result<std::collections::BTreeMap<String, f32>> {
+    let sp = store::speakers(db, meeting_id)?;
+    Ok(matches(db, meeting_id)?
+        .into_iter()
+        .filter_map(|(t, i, score)| Some((sp.iter().find(|s| s.track == t && s.idx == i)?.name.clone(), score)))
+        .collect())
 }
 
 #[cfg(test)]
