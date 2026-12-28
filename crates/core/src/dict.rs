@@ -203,6 +203,43 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[b.len()]
 }
 
+/// Longest side of an edit offered as a glossary entry.
+const MAX_LEARN_CHARS: usize = 20;
+
+/// What a manual transcript edit teaches (F-24): the single changed span as
+/// (mis-recognised, corrected). None when several places changed, or the
+/// change is an insertion, a deletion, long, or only punctuation or case.
+pub fn suggest_term(old: &str, new: &str) -> Option<(String, String)> {
+    let (a, b): (Vec<char>, Vec<char>) = (old.trim().chars().collect(), new.trim().chars().collect());
+    let mut pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let mut suf = a[pre..].iter().rev().zip(b[pre..].iter().rev()).take_while(|(x, y)| x == y).count();
+    // Whole Latin words, so "Kubernets" -> "Kubernetes" is not learned as "s" -> "es".
+    let word = |c: &char| c.is_ascii_alphanumeric();
+    let cut = |v: &[char], i: usize| i > 0 && i < v.len() && word(&v[i - 1]) && word(&v[i]);
+    while pre > 0 && (cut(&a, pre) || cut(&b, pre)) {
+        pre -= 1;
+    }
+    while suf > 0 && (cut(&a, a.len() - suf) || cut(&b, b.len() - suf)) {
+        suf -= 1;
+    }
+    // A single CJK character is too common to replace everywhere: take in a neighbour.
+    let cjk = |c: &char| c.is_alphanumeric() && !c.is_ascii();
+    if (a.len() - pre - suf == 1 || b.len() - pre - suf == 1) && a[pre..a.len() - suf].iter().all(cjk) {
+        if pre > 0 && cjk(&a[pre - 1]) {
+            pre -= 1;
+        } else if suf > 0 && cjk(&a[a.len() - suf]) {
+            suf -= 1;
+        }
+    }
+    let span = |v: &[char]| v[pre..v.len() - suf].iter().collect::<String>().trim().to_string();
+    let (from, to) = (span(&a), span(&b));
+    let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let (lf, lt) = (letters(&from), letters(&to));
+    let long = from.chars().count().max(to.chars().count()) > MAX_LEARN_CHARS;
+    let two_edits = from.chars().chain(to.chars()).any(|c| "，。！？；、,!?;".contains(c));
+    (lf.chars().count() >= 2 && lt.chars().count() >= 2 && lf != lt && !long && !two_edits).then_some((from, to))
+}
+
 /// Imports a glossary file. CSV columns (header optional):
 /// `term, aliases, lang, note, source_url` — aliases separated by `|` or `;`.
 /// TXT: one term per line, optionally `term<TAB>alias1|alias2`.
@@ -295,6 +332,24 @@ mod tests {
         assert_eq!(sel[0].term, "Kubernetes");
         let sel = g.select_for_chunk("采用瀑布模式开发", 5);
         assert!(sel.iter().any(|t| t.term == "瀑布模型"));
+    }
+
+    #[test]
+    fn learns_the_single_changed_span() {
+        let s = |a: &str, b: &str| suggest_term(a, b);
+        let p = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(s("我们用酷伯内踢斯部署", "我们用Kubernetes部署"), p("酷伯内踢斯", "Kubernetes"));
+        assert_eq!(s("deploy on Kubernets now", "deploy on Kubernetes now"), p("Kubernets", "Kubernetes"));
+        assert_eq!(s("采用瀑布流开发", "采用瀑布模型开发"), p("布流", "布模型"));
+        assert_eq!(s("找张为确认", "找张伟确认"), p("张为", "张伟"));
+        // Punctuation or case only, insertion, deletion, rewrites, two places.
+        assert_eq!(s("好的，明天见", "好的。明天见"), None);
+        assert_eq!(s("用 api 调", "用 API 调"), None);
+        assert_eq!(s("明天发布", "明天上线发布"), None);
+        assert_eq!(s("嗯嗯我们明天发布", "我们明天发布"), None);
+        assert_eq!(s("张三说好，李四说行", "章三说好，李思说行"), None);
+        assert_eq!(s(&"旧".repeat(30), &"新".repeat(30)), None);
+        assert_eq!(s("一样", "一样"), None);
     }
 
     #[test]

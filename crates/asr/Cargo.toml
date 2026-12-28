@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 mra-core = { path = "../core" }
 anyhow.workspace = true
+tracing.workspace = true
 serde.workspace = true
 hound = "3.5"
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["static"] }

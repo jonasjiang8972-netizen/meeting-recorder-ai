@@ -10,4 +10,10 @@ if (start < 0) {
 }
 const rest = text.slice(start).split("\n").slice(1);
 const end = rest.findIndex((l) => l.startsWith("## "));
-console.log((end < 0 ? rest : rest.slice(0, end)).join("\n").trim());
+const body = (end < 0 ? rest : rest.slice(0, end)).join("\n").trim();
+// Refuse the empty placeholder that version.mjs adds, so a release never ships without notes.
+if (!body.replace(/^-\s*$/gm, "").trim()) {
+  console.error(`CHANGELOG section for ${v} is empty`);
+  process.exit(1);
+}
+console.log(body);

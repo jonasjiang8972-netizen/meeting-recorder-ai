@@ -151,9 +151,7 @@ pub fn transcript_text(segments: &[Segment], ui: UiLang) -> String {
 
 /// Docx with the same structure as the Markdown (headings, bullets, transcript appendix).
 pub fn minutes_docx(meeting: &Meeting, m: &Minutes, segments: &[Segment], ui: UiLang) -> Result<Vec<u8>> {
-    let md = minutes_markdown(meeting, m, ui)?;
-    let lines: Vec<String> = segments.iter().map(|s| render_line(s, ui)).collect();
-    docx_from(&md, &lines, ui)
+    docx_from(minutes_layout(meeting, m, segments, ui)?)
 }
 
 /// How a translation is exported.
@@ -236,6 +234,21 @@ pub fn translated_docx(
     ui: UiLang,
     tl_ui: UiLang,
 ) -> Result<Vec<u8>> {
+    docx_from(translated_layout(meeting, m, tl_minutes, segments, tl, mode, ui, tl_ui)?)
+}
+
+/// `minutes_layout` with a translation, for the Docx and PDF exports.
+#[allow(clippy::too_many_arguments)]
+pub fn translated_layout(
+    meeting: &Meeting,
+    m: &Minutes,
+    tl_minutes: Option<&Minutes>,
+    segments: &[Segment],
+    tl: &BTreeMap<i64, String>,
+    mode: TranslationMode,
+    ui: UiLang,
+    tl_ui: UiLang,
+) -> Result<Vec<(Style, String)>> {
     let mut md = String::new();
     if mode == TranslationMode::Bilingual || tl_minutes.is_none() {
         md.push_str(&minutes_markdown(meeting, m, ui)?);
@@ -243,26 +256,71 @@ pub fn translated_docx(
     if let Some(t) = tl_minutes {
         md.push_str(&minutes_markdown(meeting, t, tl_ui)?);
     }
-    docx_from(&md, &translated_lines(segments, tl, mode, tl_ui), tl_ui)
+    Ok(layout(&md, &translated_lines(segments, tl, mode, tl_ui), tl_ui))
 }
 
-fn docx_from(md: &str, transcript: &[String], ui: UiLang) -> Result<Vec<u8>> {
-    let mut doc = Docx::new();
-    for line in md.lines() {
-        let p = if let Some(h) = line.strip_prefix("# ") {
-            Paragraph::new().add_run(Run::new().add_text(h).size(36).bold())
-        } else if let Some(h) = line.strip_prefix("## ") {
-            Paragraph::new().add_run(Run::new().add_text(h).size(28).bold())
-        } else if let Some(b) = line.strip_prefix("- ") {
-            Paragraph::new().add_run(Run::new().add_text(format!("• {b}")))
-        } else {
-            Paragraph::new().add_run(Run::new().add_text(line))
-        };
-        doc = doc.add_paragraph(p);
+/// One paragraph of an exported document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Title,
+    Heading,
+    Bullet,
+    Body,
+    /// A transcript line.
+    Small,
+}
+
+impl Style {
+    /// Font size in half points, shared by Docx and PDF.
+    pub fn half_points(&self) -> usize {
+        match self {
+            Style::Title => 36,
+            Style::Heading => 28,
+            Style::Bullet | Style::Body => 21,
+            Style::Small => 18,
+        }
     }
-    doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text(labels(ui).transcript).size(28).bold()));
-    for l in transcript {
-        doc = doc.add_paragraph(Paragraph::new().add_run(Run::new().add_text(l).size(18)));
+}
+
+/// Minutes and transcript as styled paragraphs: the layout of the Docx and
+/// PDF exports.
+pub fn minutes_layout(meeting: &Meeting, m: &Minutes, segments: &[Segment], ui: UiLang) -> Result<Vec<(Style, String)>> {
+    let md = minutes_markdown(meeting, m, ui)?;
+    let lines: Vec<String> = segments.iter().map(|s| render_line(s, ui)).collect();
+    Ok(layout(&md, &lines, ui))
+}
+
+fn layout(md: &str, transcript: &[String], ui: UiLang) -> Vec<(Style, String)> {
+    let mut out: Vec<(Style, String)> = md
+        .lines()
+        .map(|line| {
+            if let Some(h) = line.strip_prefix("# ") {
+                (Style::Title, h.to_string())
+            } else if let Some(h) = line.strip_prefix("## ") {
+                (Style::Heading, h.to_string())
+            } else if let Some(b) = line.strip_prefix("- ") {
+                (Style::Bullet, format!("• {b}"))
+            } else {
+                (Style::Body, line.to_string())
+            }
+        })
+        .collect();
+    out.push((Style::Heading, labels(ui).transcript.to_string()));
+    out.extend(transcript.iter().map(|l| (Style::Small, l.clone())));
+    out
+}
+
+fn docx_from(blocks: Vec<(Style, String)>) -> Result<Vec<u8>> {
+    let mut doc = Docx::new();
+    for (style, text) in blocks {
+        let run = Run::new().add_text(text);
+        let run = match style {
+            Style::Title | Style::Heading => run.size(style.half_points()).bold(),
+            Style::Small => run.size(style.half_points()),
+            // Word's own default size.
+            Style::Bullet | Style::Body => run,
+        };
+        doc = doc.add_paragraph(Paragraph::new().add_run(run));
     }
     let mut buf = std::io::Cursor::new(Vec::new());
     doc.build().pack(&mut buf)?;

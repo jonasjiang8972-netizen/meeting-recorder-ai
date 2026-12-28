@@ -36,7 +36,7 @@ const STR = {
   minutes: ['纪要', '議事録', 'Minutes'], transcript: ['转写', '文字起こし', 'Transcript'], analysis: ['分析', '分析', 'Analysis'], files: ['文件与占用', 'ファイルとサイズ', 'Files & size'],
   summary: ['摘要', '要約', 'Summary'], decisions: ['决策', '決定事項', 'Decisions'], actions: ['待办', 'ToDo', 'Action items'], risks: ['风险', 'リスク', 'Risks'], questions: ['待确认问题', '未決事項', 'Open questions'],
   owner: ['负责人', '担当', 'Owner'], due: ['截止', '期限', 'Due'], undoAi: ['撤销全部 AI 修改', 'AI の修正をすべて取り消す', 'Undo all AI edits'],
-  rename: ['修改说话人名称（全场生效）', '話者名を変更（会議全体）', 'Rename speaker (whole meeting)'], talkTime: ['发言时长', '発言時間', 'Talk time'], keywords: ['关键词', 'キーワード', 'Keywords'], chapters: ['章节', 'チャプター', 'Chapters'],
+  talkTime: ['发言时长', '発言時間', 'Talk time'], keywords: ['关键词', 'キーワード', 'Keywords'], chapters: ['章节', 'チャプター', 'Chapters'],
   male: ['男声', '男性', 'male'], female: ['女声', '女性', 'female'],
   localSource: ['本地规则分析（未使用 AI）', 'ローカルのルール分析（AI 未使用）', 'Local rule-based analysis (no AI)'], cloudSource: ['AI 生成', 'AI 生成', 'AI generated'],
   noKey: ['还没有配置 AI Key，当前是本地规则分析。到“设置”里填入 Key 后点“重新生成纪要”。', 'AI キーが未設定のためルール分析です。設定でキーを入れて「議事録を再生成」を押してください。', 'No AI key yet, so this is rule-based. Add a key in Settings, then Regenerate.'],
@@ -137,7 +137,8 @@ const TARGETS = [['zh', '简体中文'], ['zh-Hant', '繁體中文'], ['en', 'En
   ['id', 'Bahasa Indonesia'], ['ms', 'Bahasa Melayu'], ['hi', 'हिन्दी'], ['fr', 'Français'], ['de', 'Deutsch'], ['es', 'Español'], ['pt', 'Português'], ['ru', 'Русский'], ['ar', 'العربية']];
 const langName = (c) => (TARGETS.find((t) => t[0] === c) || [c, c])[1];
 const langOptions = (sel) => TARGETS.map(([c, n]) => `<option value="${c}" ${c === sel ? 'selected' : ''}>${esc(n)}</option>`).join('');
-Object.assign(STR, SelfCheck.STR);
+Object.assign(STR, SelfCheck.STR, V1.STR);
+const FMT = { docx: 'Word', pdf: 'PDF', md: 'Markdown', txt: 'TXT' };
 let LI = 0;
 const T = (k, vars) => { let s = (STR[k] || [k])[LI] ?? STR[k][0]; if (vars) for (const [a, b] of Object.entries(vars)) s = s.replace('{' + a + '}', b); return s; };
 
@@ -153,7 +154,7 @@ const fmtDate = (ms) => new Date(ms).toLocaleString(undefined, { year: 'numeric'
 const fmtSize = (b) => { if (!b) return '0 B'; const u = ['B', 'KB', 'MB', 'GB', 'TB']; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return (b >= 100 || i === 0 ? Math.round(b) : b.toFixed(1)) + ' ' + u[i]; };
 const lineId = (n) => 'L' + String(n).padStart(4, '0');
 const busy = (m, p) => !!p || ['transcribing', 'refining', 'summarizing'].includes(m.status);
-function toast(msg, ms = 2600) { const d = document.createElement('div'); d.className = 'toast'; d.textContent = msg; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
+function toast(msg, ms = 2600) { document.querySelectorAll('.toast').forEach((x) => x.remove()); const d = document.createElement('div'); d.className = 'toast'; d.textContent = msg; document.body.appendChild(d); setTimeout(() => d.remove(), ms); }
 
 async function api(path, opts = {}) {
   const r = await fetch(path, { credentials: 'same-origin', ...opts,
@@ -379,13 +380,14 @@ function renderBatch() {
 
 function exportDialog(ids) {
   modal(`<h3>${esc(T('exportZip'))} · ${ids.length}</h3><div class="muted small">${esc(T('formats'))}</div>
-    <div class="row" style="margin:10px 0">${['docx', 'md', 'txt'].map((f) => `<label class="switch"><input type="checkbox" value="${f}" ${f !== 'txt' ? 'checked' : ''}> ${f === 'docx' ? 'Word' : f === 'md' ? 'Markdown' : 'TXT'}</label>`).join('')}</div>
+    <div class="row" style="margin:10px 0">${Object.keys(FMT).map((f) => `<label class="switch"><input type="checkbox" value="${f}" ${f === 'docx' || f === 'md' ? 'checked' : ''}> ${FMT[f]}</label>`).join('')}</div>
     <div class="row"><select id="zl" style="width:auto"><option value="">${esc(T('noTl'))}</option>${TARGETS.map(([c, n]) => `<option value="${c}">${esc(T('withTl'))} · ${esc(n)}</option>`).join('')}</select>
       <select id="zm" style="width:auto"><option value="bilingual">${esc(T('bilingual'))}</option><option value="only">${esc(T('tlOnly'))}</option></select></div>
     <div class="row" style="margin-top:16px"><span class="spacer"></span><button id="mc">${esc(T('cancel'))}</button><button class="primary" id="mo">${esc(T('download'))}</button></div>`,
   (bg, close) => { $('#mc', bg).onclick = close; $('#mo', bg).onclick = () => {
     const fmt = $$('input:checked', bg).map((i) => i.value).join(','); if (!fmt) return; const zl = $('#zl', bg).value;
-    location.href = `/api/export.zip?ids=${encodeURIComponent(ids.join(','))}&fmt=${fmt}${zl ? `&lang=${zl}&mode=${$('#zm', bg).value}` : ''}`; close(); }; });
+    const url = `/api/export.zip?ids=${encodeURIComponent(ids.join(','))}&fmt=${fmt}${zl ? `&lang=${zl}&mode=${$('#zm', bg).value}` : ''}`; close();
+    if (fmt.includes('pdf')) V1.download(url); else location.href = url; }; });
 }
 
 // ---------------- new meeting ----------------
@@ -556,7 +558,8 @@ function renderDetail() {
         return ` · ${esc(T('usage'))} ${fmtTok(t)} tokens${Object.values(c).some((v) => v > 0) ? ' ≈ ' + esc(costText(c)) : ''}`; })()}
       · ${fmtSize(d.storage.audio_total + d.storage.transcript + d.storage.minutes + d.storage.corrections)}${timingText(d.timings)}</div>
     <div class="row" style="margin-top:10px;gap:6px" id="tags">${(d.tags || []).map((t) => `<span class="chip tag">${esc(t)}<button data-t="${esc(t)}">×</button></span>`).join('')}
-      <button class="ghost small" id="addtag">${esc(T('addTagShort'))}</button></div>
+      <button class="ghost small" id="addtag">${esc(T('addTagShort'))}</button><span class="spacer"></span>
+      <select id="mpol" class="small" style="width:auto" aria-label="${esc(T('policyCloud'))}">${[['local_only', 'policyLocal'], ['allow_cloud', 'policyCloud']].map(([v, k]) => `<option value="${v}" ${v === m.cloud_policy ? 'selected' : ''}>${esc(T(k))}</option>`).join('')}</select></div>
     ${isBusy ? `<div class="progress"><div style="width:${pct}%"></div></div>` : ''}
     ${d.error ? `<p class="error small">${esc(d.error)}</p>` : ''}
     <div class="row" style="margin-top:12px">
@@ -564,7 +567,8 @@ function renderDetail() {
       <button id="bretr" ${isBusy || !tracks.length ? 'disabled' : ''}>${esc(T('retranscribe'))}</button>
       ${d.corrections.some((c) => c.source === 'llm' && c.status === 'applied') ? `<button id="bundo">${esc(T('undoAi'))}</button>` : ''}
       <span class="spacer"></span>
-      ${['docx', 'md', 'txt'].map((f) => `<a class="small" href="/api/meetings/${esc(m.id)}/export/${f}${tlQuery()}">${f === 'docx' ? 'Word' : f === 'md' ? 'Markdown' : 'TXT'}</a>`).join('')}
+      ${Object.keys(FMT).map((f) => `<a class="small" href="/api/meetings/${esc(m.id)}/export/${f}${tlQuery()}">${FMT[f]}</a>`).join('')}
+      <button id="bpush" ${isBusy || !d.summary ? 'disabled' : ''}>${esc(T('pushBtn'))}</button>
       <button id="bdel" class="danger" ${isBusy ? 'disabled' : ''}>${esc(T('del'))}</button></div>
     ${tracks.length ? `<div class="player">${tracks.length > 1 ? `<select id="trk" style="width:auto">${tracks.map((t) => `<option value="${t.kind}" ${t.kind === keepSrc ? 'selected' : ''}>${esc(T(t.kind))}</option>`).join('')}</select>` : ''}
       <audio id="aud" controls preload="metadata"></audio></div>` : ''}
@@ -584,6 +588,11 @@ function renderDetail() {
   $('#addtag').onclick = async () => { const t = await ask(T('tagPrompt')); if (t) { await api('/api/meetings/' + m.id, { method: 'PATCH', body: JSON.stringify({ tags: [...(d.tags || []), t] }) }); refresh(); } };
   $('#bregen').onclick = async () => { try { await post(`/api/meetings/${m.id}/reprocess`); await refresh(); schedulePoll(); } catch (e) { toast(e.message); } };
   $('#bretr').onclick = async () => { if (!(await confirmBox(T('confirmRetrans')))) return; try { await post(`/api/meetings/${m.id}/retranscribe`); await refresh(); schedulePoll(); } catch (e) { toast(e.message); } };
+  $('#bpush').onclick = () => V1.pushDialog(m.id);
+  $('#mpol').onchange = async (e) => { const v = e.target.value;
+    if (v === 'allow_cloud' && !(await confirmBox(T('policyAsk')))) { e.target.value = m.cloud_policy; return; }
+    try { await api('/api/meetings/' + m.id, { method: 'PATCH', body: JSON.stringify({ cloud_policy: v }) }); } catch (err) { toast(err.message); } refresh(); };
+  bindPdf(main);
   if ($('#bundo')) $('#bundo').onclick = async () => { await post(`/api/meetings/${m.id}/undo-ai`); refresh(); };
   $('#bdel').onclick = async () => { if (!(await confirmBox(T('confirmDel', { n: 1 })))) return;
     try { await api('/api/meetings/' + m.id, { method: 'DELETE' }); await loadList(); location.hash = '#/library'; } catch (e) { toast(e.message); } };
@@ -591,6 +600,8 @@ function renderDetail() {
   renderTab();
   renderChBar();
 }
+
+const bindPdf = (el) => $$('a[href*="/export/pdf"]', el).forEach((a) => a.onclick = (e) => { e.preventDefault(); V1.download(a.href); });
 
 // ---- translation (PRD 5.8) ----
 // S.tlView: '' (original) or 'only:<lang>' / 'bi:<lang>'; S.tl caches fetched translations by lang.
@@ -711,23 +722,23 @@ function segText(s) {
 function renderTranscript(body, d) {
   if (!d.segments.length) { body.innerHTML = `<p class="muted">${esc(T('processing'))}…</p>`; return; }
   const canPlay = !!$('#aud');
-  body.innerHTML = `${canPlay ? '' : `<p class="muted small">${esc(T('noAudioKept'))}</p>`}<div class="card" style="padding:10px">${d.segments.map((s) => {
+  const auto = d.voice_matches || {};
+  body.innerHTML = `${V1.learnBar(d)}${canPlay ? '' : `<p class="muted small">${esc(T('noAudioKept'))}</p>`}<div class="card" style="padding:10px">${d.segments.map((s) => {
     const sp = speakerOf(d, s); const g = sp.gender ? ` title="${esc(T(sp.gender))}"` : ''; const edited = s.text_final !== s.text_raw;
     return `<div class="seg" id="${lineId(s.line_no)}" data-id="${s.id}" data-start="${s.start_ms}"><div class="ts num">${fmtTs(s.start_ms)}</div>
-      <div class="spk ${esc(sp.gender)}" data-name="${esc(sp.name)}"${g}>${sp.gender === 'male' ? '♂ ' : sp.gender === 'female' ? '♀ ' : ''}${esc(sp.name)}</div>
+      <div class="spk ${esc(sp.gender)}" data-name="${esc(sp.name)}"${g}>${sp.gender === 'male' ? '♂ ' : sp.gender === 'female' ? '♀ ' : ''}${esc(sp.name)}${sp.name in auto ? `<span class="auto" title="${esc(T('voiceAutoTip'))}">${esc(T('voiceAuto'))}</span>` : ''}</div>
       <div class="txt${edited ? ' edited' : ''}"${edited ? ` title="${esc(T('edited'))} ${esc(s.text_raw)}"` : ''}>${segText(s)}</div>
       <button class="edit" title="✎">✎</button></div>`; }).join('')}</div>`;
   $$('.seg .ts', body).forEach((el) => el.onclick = () => seek(+el.parentElement.dataset.start));
-  $$('.spk', body).forEach((el) => el.onclick = async () => {
-    const old = el.dataset.name; if (!d.speakers.some((x) => x.name === old)) return;
-    const nn = await ask(T('rename'), old); if (!nn || nn === old) return;
-    try { await api(`/api/meetings/${d.meeting.id}/speakers`, { method: 'PUT', body: JSON.stringify({ old, new: nn }) }); await refresh(); } catch (e) { toast(e.message); } });
+  V1.bindLearnBar();
+  $$('.spk', body).forEach((el) => el.onclick = () => { if (d.speakers.some((x) => x.name === el.dataset.name)) V1.speakerDialog(d, el.dataset.name); });
   $$('.seg .edit', body).forEach((b) => b.onclick = () => {
     const row = b.parentElement; const seg = d.segments.find((x) => x.id === +row.dataset.id); const txt = $('.txt', row);
     txt.innerHTML = `<textarea>${esc(seg.text_final)}</textarea><div class="row" style="margin-top:6px"><button class="primary small" data-ok>${esc(T('save'))}</button><button class="small" data-no>${esc(T('cancel'))}</button></div>`;
     const ta = $('textarea', txt); ta.focus();
     $('[data-no]', txt).onclick = () => renderTab();
-    $('[data-ok]', txt).onclick = async () => { try { await api(`/api/meetings/${d.meeting.id}/segments/${seg.id}`, { method: 'PUT', body: JSON.stringify({ text: ta.value }) }); await refresh(); } catch (e) { toast(e.message); } };
+    $('[data-ok]', txt).onclick = async () => { try { const r = await api(`/api/meetings/${d.meeting.id}/segments/${seg.id}`, { method: 'PUT', body: JSON.stringify({ text: ta.value }) });
+      S.learn = r.learn ? { id: d.meeting.id, ...r.learn } : null; await refresh(); } catch (e) { toast(e.message); } };
   });
 }
 
@@ -759,8 +770,9 @@ function renderFiles(body, d) {
       ${d.live_bytes ? `<dt>${esc(T('liveCaps'))}</dt><dd class="num">${fmtSize(d.live_bytes)}</dd><dd></dd>` : ''}
       <dt><b>${esc(T('total'))}</b></dt><dd class="num"><b>${fmtSize(textTotal + st.audio_total + (d.translations_bytes || 0) + (d.live_bytes || 0))}</b></dd><dd></dd></dl></div>
     <div class="card"><h3>${esc(T('exportsSize'))}</h3><dl class="sizes">
-      ${[['docx', 'Word (.docx)'], ['md', 'Markdown (.md)'], ['txt', 'TXT (.txt)']].map(([f, n]) => `<dt>${n}</dt><dd class="num">${fmtSize(ex[f] || 0)}</dd>
+      ${[['docx', 'Word (.docx)'], ['pdf', 'PDF (.pdf)'], ['md', 'Markdown (.md)'], ['txt', 'TXT (.txt)']].map(([f, n]) => `<dt>${n}</dt><dd class="num">${ex[f] == null ? '' : fmtSize(ex[f])}</dd>
         <dd><a href="/api/meetings/${esc(m.id)}/export/${f}">${esc(T('download'))}</a></dd>`).join('')}</dl></div>`;
+  bindPdf(body);
   if ($('#delaudio')) $('#delaudio').onclick = async () => { if (!(await confirmBox(T('confirmDelAudio', { n: 1 })))) return;
     const r = await api(`/api/meetings/${m.id}/audio`, { method: 'DELETE' }); toast(T('freed', { s: fmtSize(r.freed) })); refresh(); };
 }
@@ -793,9 +805,11 @@ async function renderStorage(main, menu, exports = false) {
       <label class="switch"><input type="checkbox" id="keep" ${s.prefs.keep_audio ? 'checked' : ''}> ${esc(T('keepAudio'))}</label>
       <div class="row" style="margin-top:10px"><span class="small muted">${esc(T('bitrate'))}</span><select id="kbps" style="width:auto">${[16, 24, 32, 48].map((k) => `<option value="${k}" ${k === kbps ? 'selected' : ''}>${k} kbps</option>`).join('')}</select>
         <span class="small muted">${esc(T('perHour', { s: fmtSize(perHour) }))}</span></div></div>
+    <div class="card" id="autoclean"></div>
     <div class="card"><h3>${esc(T('cleanup'))}</h3>
       <div class="row"><span>${esc(T('cleanAudio', { d: '<D>' })).replace('&lt;D&gt;', '<input type="number" id="days" value="90" min="0" style="width:80px">')}</span><span class="spacer"></span><button id="pa">${esc(T('preview'))}</button></div>
       <div class="row" style="margin-top:10px"><span>${esc(T('cleanFailed'))}</span><span class="spacer"></span><button id="pf">${esc(T('preview'))}</button></div></div></div>`;
+  V1.cleanupCard($('#autoclean'), s.prefs.audio_keep_days, async () => { await loadList(); renderStorage(main, menu, exports); });
   if ($('#calc')) $('#calc').onclick = () => renderStorage(main, menu, true);
   const savePrefs = async () => { await api('/api/prefs', { method: 'PUT', body: JSON.stringify({ keep_audio: $('#keep').checked, audio_kbps: +$('#kbps').value }) }); toast(T('saved')); renderStorage(main, menu, exports); };
   $('#keep').onchange = savePrefs; $('#kbps').onchange = savePrefs;
@@ -826,7 +840,8 @@ async function renderSettings(main, menu) {
         <div style="flex:1"><label class="f">${esc(T('language'))}</label><input type="text" id="al" value="${esc(s.cloud_asr.language)}" placeholder="zh / ja / en"></div></div>
       <label class="f">${esc(T('apiKey'))}</label><input type="password" id="ak" value="${esc(s.cloud_asr.api_key)}" autocomplete="off"></div>
     <div class="row"><span class="spacer"></span><button class="primary" id="ssave">${esc(T('save'))}</button></div>
-    <div class="card" id="aiset" style="margin-top:18px"></div>
+    <div class="card" id="privset" style="margin-top:18px"></div><div class="card" id="aiset"></div>
+    <div class="card" id="pushset"></div><div class="card" id="voiceset"></div>
     <div class="card" style="margin-top:18px"><h3>${esc(T('serverInfo'))}</h3><div class="small muted">profile ${esc(S.me.profile)} · ASR ${esc(S.me.asr)} · diarization ${S.me.diarization ? 'on' : 'off'} · packs ${esc((S.me.packs || []).join(', ') || '—')} · v${esc(S.me.version)}</div>
       ${S.me.system ? `<div class="small muted" style="margin-top:6px">CPU ${esc(S.me.system.cpu_model || '?')} (${esc(S.me.system.arch)}) · SIMD ${esc(S.me.system.simd.join(' ') || '—')} ·
         ${S.me.system.cpus} vCPU${S.me.system.cpu_quota ? ` · quota ${S.me.system.cpu_quota.toFixed(2)}` : ''} · threads ${S.me.threads} · ${S.me.keep_models ? 'models kept loaded' : 'models unloaded after each job'} · ${S.me.system.release_build ? 'release' : 'DEBUG build'}</div>
@@ -838,7 +853,8 @@ async function renderSettings(main, menu) {
   $('#stest').onclick = async () => { $('#sres').textContent = '…'; try { await save(); const r = await post('/api/settings/test-llm');
     $('#sres').innerHTML = `<span class="${r.ok ? '' : 'error'}">${esc(r.message)}</span>`; } catch (e) { $('#sres').innerHTML = `<span class="error">${esc(e.message)}</span>`; } };
   $('#ssave').onclick = async () => { try { await save(); toast(T('saved')); } catch (e) { toast(e.message); } };
-  aiSettingsCard($('#aiset')).catch((e) => { $('#aiset').innerHTML = `<p class="error small">${esc(e.message)}</p>`; });
+  V1.privacyCard($('#privset'), s.prefs);
+  for (const [id, f] of [['#aiset', aiSettingsCard], ['#pushset', V1.pushCard], ['#voiceset', V1.voicesCard]]) { const el = $(id); f(el).catch((e) => { el.innerHTML = `<p class="error small">${esc(e.message)}</p>`; }); }
 }
 
 // ---------------- AI processing tab (PRD 5.9) ----------------
@@ -1200,7 +1216,7 @@ async function renderGlossary(main, menu) {
       <input type="text" id="gn" placeholder="${esc(T('note'))}" style="flex:1.4"><button class="primary">${esc(T('addTerm'))}</button></form></div>
     ${g.terms.length ? `<div class="card" style="padding:6px 10px"><table class="list"><thead><tr><th>${esc(T('term'))}</th><th>${esc(T('aliases'))}</th><th>${esc(T('note'))}</th><th>${esc(T('source'))}</th><th></th></tr></thead><tbody>
       ${g.terms.map((t) => `<tr data-id="${esc(t.id)}"><td><b>${esc(t.term)}</b></td><td class="small">${esc(t.aliases.join(' | '))}</td><td class="small muted">${esc(t.note)}</td>
-        <td class="tiny muted">${esc(STR['src_' + t.source] ? T('src_' + t.source) : t.source)}</td><td class="r"><button class="ghost small gedit">${esc(T('edit'))}</button><button class="ghost small gdel">×</button></td></tr>`).join('')}</tbody></table></div>`
+        <td class="tiny muted">${g.origins[t.id] ? `${esc(T('src_learned'))} <a href="#/m/${esc(g.origins[t.id][0])}">${esc(g.origins[t.id][1])}</a>` : esc(STR['src_' + t.source] ? T('src_' + t.source) : t.source)}</td><td class="r"><button class="ghost small gedit">${esc(T('edit'))}</button><button class="ghost small gdel">×</button></td></tr>`).join('')}</tbody></table></div>`
       : `<p class="muted">${esc(T('noTerms'))}</p>`}</div>`;
   const split = (s) => s.split(/[|;；]/).map((x) => x.trim()).filter(Boolean);
   $('#gadd').onsubmit = async (e) => { e.preventDefault(); const term = $('#gt').value.trim(); if (!term) return;

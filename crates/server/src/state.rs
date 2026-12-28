@@ -7,6 +7,7 @@ use mra_core::ai::{Recording, UsageSink};
 use mra_core::db::Db;
 use mra_core::llm::{region_presets, OpenAiCompatClient, ProviderConfig};
 use mra_core::model::UiLang;
+use mra_core::redact::{RedactOptions, Redacting};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -24,6 +25,11 @@ pub struct AppState {
     pub cfg: Config,
     pub db: Arc<Mutex<Db>>,
     pub jobs: mpsc::UnboundedSender<String>,
+    /// Seals webhook addresses, the mail password and voiceprints.
+    pub secret_key: mra_core::sealed::Key,
+    /// Held by memory-hungry work outside the job queue (PDF, voice
+    /// enrolment), so a small server does one at a time.
+    pub heavy: tokio::sync::Mutex<()>,
     pub progress: Mutex<HashMap<String, JobProgress>>,
     pub translating: Mutex<HashMap<String, crate::translate::TlProgress>>,
     pub ai_running: Mutex<HashMap<String, crate::ai::AiProgress>>,
@@ -35,23 +41,8 @@ pub struct AppState {
 
 pub type Shared = Arc<AppState>;
 
+/// Tables only the server has; the rest is shared with the desktop app.
 const SERVER_SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS web_speakers (
-    meeting_id TEXT NOT NULL,
-    track TEXT NOT NULL,
-    idx INTEGER NOT NULL,
-    name TEXT NOT NULL,
-    gender TEXT NOT NULL DEFAULT '',
-    pitch_hz REAL,
-    talk_ms INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (meeting_id, track, idx)
-);
-CREATE TABLE IF NOT EXISTS web_meta (
-    meeting_id TEXT PRIMARY KEY,
-    num_speakers INTEGER NOT NULL DEFAULT 0,
-    language TEXT NOT NULL DEFAULT '',
-    error TEXT NOT NULL DEFAULT ''
-);
 CREATE TABLE IF NOT EXISTS web_sessions (
     token_hash TEXT PRIMARY KEY,
     created_at INTEGER NOT NULL
@@ -59,24 +50,9 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 "#;
 
 pub fn init_server_tables(db: &Db) -> Result<()> {
+    mra_core::store::ensure_schema(db)?;
     db.conn.execute_batch(SERVER_SCHEMA)?;
-    db.conn.execute_batch(crate::translate::SCHEMA)?;
-    db.conn.execute_batch(crate::live::SCHEMA)?;
-    crate::insight::ensure_domain(db)?;
-    // Additive columns for servers deployed before they existed.
-    let cols: Vec<String> = db
-        .conn
-        .prepare("SELECT name FROM pragma_table_info('web_meta')")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
-    if !cols.iter().any(|c| c == "tags") {
-        db.conn.execute_batch("ALTER TABLE web_meta ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'")?;
-    }
-    if !cols.iter().any(|c| c == "timings") {
-        // Seconds per processing step, e.g. {"asr:mic": 4.1, "diarize:mic": 1.9, "total": 7.0}.
-        db.conn.execute_batch("ALTER TABLE web_meta ADD COLUMN timings TEXT NOT NULL DEFAULT '{}'")?;
-    }
-    Ok(())
+    crate::insight::ensure_domain(db)
 }
 
 /// Server preferences set in the web UI.
@@ -89,6 +65,18 @@ pub struct Prefs {
     /// Opus bitrate for the kept copy. 24 kbps mono ≈ 11 MB per hour.
     #[serde(default = "default_kbps")]
     pub audio_kbps: u32,
+    /// Delete audio this many days after the meeting; None = keep.
+    #[serde(default)]
+    pub audio_keep_days: Option<i64>,
+    /// Hide phone numbers, addresses, amounts and `redact_words` from the AI
+    /// provider (PRD 5.15 W7).
+    #[serde(default = "yes")]
+    pub redact: bool,
+    #[serde(default)]
+    pub redact_words: Vec<String>,
+    /// Offer to learn glossary terms from transcript edits.
+    #[serde(default = "yes")]
+    pub glossary_learn: bool,
 }
 
 fn yes() -> bool {
@@ -100,7 +88,7 @@ fn default_kbps() -> u32 {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { keep_audio: true, audio_kbps: 24 }
+        Self { keep_audio: true, audio_kbps: 24, audio_keep_days: None, redact: true, redact_words: vec![], glossary_learn: true }
     }
 }
 
@@ -216,9 +204,11 @@ impl AppState {
     }
 
     /// The LLM client with every call recorded in the usage ledger
-    /// (PRD 5.9 U2). `feature` "pipeline" splits refine and AI calls.
-    pub fn llm_recording(&self, feature: &'static str, meeting_id: Option<&str>) -> Result<Option<Recording<OpenAiCompatClient>>> {
+    /// (PRD 5.9 U2) and sensitive text hidden from the provider. `feature` "pipeline" splits refine and AI calls.
+    pub fn llm_recording(&self, feature: &'static str, meeting_id: Option<&str>) -> Result<Option<Recording<Redacting<OpenAiCompatClient>>>> {
         let Some(c) = self.llm_client()? else { return Ok(None) };
+        let p = self.prefs();
+        let redact = p.redact.then(|| RedactOptions::all(p.redact_words));
         let db = self.db.clone();
         let presets = c.cfg.caps.prices.clone();
         let provider = c.cfg.name.clone();
@@ -236,7 +226,7 @@ impl AppState {
                 tracing::warn!("usage ledger: {e:#}");
             }
         });
-        Ok(Some(Recording { inner: c, sink }))
+        Ok(Some(Recording { inner: Redacting::new(c, redact), sink }))
     }
 
     pub fn set_progress(&self, id: &str, stage: &str, done: usize, total: usize) {
@@ -288,8 +278,32 @@ pub fn mask_key(k: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A server state on an in-memory database and a scratch data directory.
+    pub fn state() -> Shared {
+        let db = Db::open_in_memory().unwrap();
+        init_server_tables(&db).unwrap();
+        let mut cfg = Config::from_env();
+        cfg.password = String::new();
+        cfg.data_dir = std::env::temp_dir().join(format!("mra-test-{}", uuid::Uuid::new_v4().simple()));
+        cfg.models_dir = cfg.data_dir.join("models");
+        Arc::new(AppState {
+            cfg,
+            db: Arc::new(Mutex::new(db)),
+            jobs: mpsc::unbounded_channel().0,
+            secret_key: mra_core::sealed::new_key(),
+            heavy: tokio::sync::Mutex::new(()),
+            progress: Default::default(),
+            translating: Default::default(),
+            ai_running: Default::default(),
+            #[cfg(feature = "local-asr")]
+            asr_cache: Default::default(),
+            #[cfg(feature = "local-asr")]
+            diar_cache: Default::default(),
+        })
+    }
 
     #[test]
     fn masks() {

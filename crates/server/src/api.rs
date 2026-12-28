@@ -11,6 +11,7 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use mra_core::export;
 use mra_core::model::*;
+use mra_core::store;
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -59,6 +60,7 @@ pub fn attachment(fname: &str) -> String {
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_JS: &str = include_str!("../web/app.js");
 const SELFCHECK_JS: &str = include_str!("../web/selfcheck.js");
+const V1_JS: &str = include_str!("../web/v1.js");
 const STYLE_CSS: &str = include_str!("../web/style.css");
 
 pub fn router(state: Shared) -> Router {
@@ -67,6 +69,19 @@ pub fn router(state: Shared) -> Router {
         .route("/api/meetings", get(list_meetings).post(create_meeting).layer(DefaultBodyLimit::max(upload_limit)))
         .route("/api/meetings/{id}", get(get_meeting).patch(patch_meeting).delete(delete_meeting))
         .route("/api/meetings/{id}/speakers", put(rename_speaker))
+        .route("/api/meetings/{id}/speakers/merge", post(merge_speakers))
+        .route("/api/meetings/{id}/speakers/remember", post(crate::voices::remember))
+        .route("/api/voices", get(crate::voices::list).put(crate::voices::switch).delete(crate::voices::delete_all))
+        .route("/api/voices/{vid}", axum::routing::delete(crate::voices::delete_one))
+        .route("/api/push/targets", get(crate::push::targets))
+        .route("/api/push/targets/{channel}", put(crate::push::put_target).delete(crate::push::delete_target))
+        .route("/api/push/{log}/retry", post(crate::push::retry))
+        .route("/api/meetings/{id}/push", get(crate::push::preview).post(crate::push::send))
+        .route("/api/meetings/{id}/push/history", get(crate::push::history))
+        .route("/api/meetings/{id}/learn", post(crate::insight::learn))
+        .route("/api/glossary/unlearn", post(crate::insight::unlearn))
+        .route("/api/storage/auto-cleanup", get(crate::manage::auto_cleanup_preview).put(crate::manage::set_auto_cleanup))
+        .route("/api/storage/cleanup-log", get(crate::manage::cleanup_log))
         .route("/api/meetings/{id}/reprocess", post(reprocess))
         .route("/api/meetings/{id}/undo-ai", post(undo_ai))
         .route("/api/meetings/{id}/export/{fmt}", get(export_meeting))
@@ -109,6 +124,7 @@ pub fn router(state: Shared) -> Router {
         .route("/", get(|| async { ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], INDEX_HTML) }))
         .route("/app.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], APP_JS) }))
         .route("/selfcheck.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], SELFCHECK_JS) }))
+        .route("/v1.js", get(|| async { ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], V1_JS) }))
         .route("/style.css", get(|| async { ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], STYLE_CSS) }))
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/me", get(me))
@@ -371,13 +387,8 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
         .get_setting(&format!("analysis:{id}"))?
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or(Value::Null);
-    let mut st = db.conn.prepare("SELECT track,idx,name,gender,pitch_hz,talk_ms FROM web_speakers WHERE meeting_id=?1 ORDER BY rowid")?;
-    let speakers: Vec<Value> = st
-        .query_map([&id], |r| {
-            Ok(json!({"track": r.get::<_, String>(0)?, "idx": r.get::<_, i64>(1)?, "name": r.get::<_, String>(2)?,
-                      "gender": r.get::<_, String>(3)?, "pitch_hz": r.get::<_, Option<f64>>(4)?, "talk_ms": r.get::<_, i64>(5)?}))
-        })?
-        .collect::<rusqlite::Result<_>>()?;
+    let speakers = store::speakers(&db, &id)?;
+    let voice_matches = mra_core::voiceprint::matched_names(&db, &id)?;
     let (language, error, timings): (String, String, String) = db
         .conn
         .query_row("SELECT language,error,timings FROM web_meta WHERE meeting_id=?1", [&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
@@ -398,13 +409,12 @@ async fn get_meeting(State(state): State<Shared>, Path(id): Path<String>) -> R<J
     let ai_usage = mra_core::ai::meeting_usage(&db, &id)?;
     let live_count: i64 = db.conn.query_row("SELECT COUNT(*) FROM web_live_captions WHERE meeting_id=?1", [&id], |r| r.get(0))?;
     let progress = state.progress.lock().unwrap().get(&id).cloned();
-    drop(st);
     drop(db);
     let translations = crate::translate::summary(&state, &id)?;
     Ok(Json(json!({
         "translations": translations, "translations_bytes": tl_bytes,
         "live_captions": live_count, "live_bytes": live_bytes, "ai_bytes": ai_bytes, "ai_usage": ai_usage,
-        "meeting": m, "segments": segments, "summary": summary, "analysis": analysis, "speakers": speakers,
+        "meeting": m, "segments": segments, "summary": summary, "analysis": analysis, "speakers": speakers, "voice_matches": voice_matches,
         "language": language, "error": error, "corrections": corrections, "progress": progress,
         "usage": {"tokens_in": tin, "tokens_out": tout, "cost_usd": cost},
         "llm_configured": llm_configured, "storage": storage, "tags": tags, "timings": timings,
@@ -449,23 +459,32 @@ struct Rename {
 /// Renames a speaker everywhere: transcript, speaker list. The new name is what
 /// the LLM sees, so action-item owners become real names after a re-run.
 async fn rename_speaker(State(state): State<Shared>, Path(id): Path<String>, Json(r): Json<Rename>) -> R<Json<Value>> {
-    let new: String = r.new.trim().chars().take(40).collect();
-    if new.is_empty() {
-        return Err(bad("empty name"));
+    let ui = state.ui_lang();
+    let db = state.db.lock().unwrap();
+    store::rename_speaker(&db, &id, &r.old, &r.new).map_err(|e| bad(e.to_string()))?;
+    // Named by hand now; the stored voice itself is not touched.
+    if let Some(s) = store::speakers(&db, &id)?.iter().find(|s| s.name == r.new.trim()) {
+        mra_core::voiceprint::clear_match(&db, &id, &s.track, s.idx)?;
     }
-    let mut db = state.db.lock().unwrap();
-    let tx = db.conn.transaction()?;
-    let clash: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM web_speakers WHERE meeting_id=?1 AND name=?2 AND name<>?3",
-        params![id, new, r.old],
-        |x| x.get(0),
-    )?;
-    if clash > 0 {
-        return Err(bad("name already used by another speaker"));
+    mra_core::analyzer::refresh_talk_time(&db, &id, ui)?;
+    Ok(Json(json!({"ok": true})))
+}
+
+#[derive(Deserialize)]
+struct Merge {
+    from: String,
+    into: String,
+}
+
+/// Merges two speakers that are one person; talk time follows.
+async fn merge_speakers(State(state): State<Shared>, Path(id): Path<String>, Json(r): Json<Merge>) -> R<Json<Value>> {
+    if state.is_busy(&id) {
+        return Err(bad("meeting is being processed"));
     }
-    tx.execute("UPDATE segments SET speaker_id=?3 WHERE meeting_id=?1 AND speaker_id=?2", params![id, r.old, new])?;
-    tx.execute("UPDATE web_speakers SET name=?3 WHERE meeting_id=?1 AND name=?2", params![id, r.old, new])?;
-    tx.commit()?;
+    let ui = state.ui_lang();
+    let db = state.db.lock().unwrap();
+    store::merge_speakers(&db, &id, &r.from, &r.into).map_err(|e| bad(e.to_string()))?;
+    mra_core::analyzer::refresh_talk_time(&db, &id, ui)?;
     Ok(Json(json!({"ok": true})))
 }
 
@@ -490,7 +509,8 @@ pub struct ExportQ {
     pub mode: String,
 }
 
-/// Renders one meeting as md / txt / docx, with a translation when `q.lang` is set.
+/// Renders one meeting as md / txt / docx / pdf, with a translation when `q.lang` is set.
+/// Slow for PDF: call it from a blocking thread, holding `state.heavy`.
 pub fn render_export(state: &Shared, id: &str, fmt: &str, q: &ExportQ) -> R<(Vec<u8>, &'static str, &'static str, String)> {
     let ui = state.ui_lang();
     let tl = if q.lang.is_empty() { None } else { Some(crate::translate::for_export(state, id, &q.lang)?) };
@@ -521,7 +541,11 @@ pub fn render_export(state: &Shared, id: &str, fmt: &str, q: &ExportQ) -> R<(Vec
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 "docx",
             ),
-            _ => return Err(bad("format must be md, txt or docx")),
+            "pdf" => {
+                let blocks = export::translated_layout(&m, &mins, tmins.as_ref(), &segs, lines, mode, ui, tui)?;
+                (mra_pdf::layout_pdf(&m.title, &blocks, if mode == export::TranslationMode::Only { tui } else { ui }).map_err(pdf_error)?, "application/pdf", "pdf")
+            }
+            _ => return Err(bad("format must be md, txt, docx or pdf")),
         };
         return Ok((body, ctype, ext, name));
     }
@@ -549,21 +573,29 @@ pub fn render_export(state: &Shared, id: &str, fmt: &str, q: &ExportQ) -> R<(Vec
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "docx",
         ),
-        _ => return Err(bad("format must be md, txt or docx")),
+        "pdf" => (mra_pdf::minutes_pdf(&m, &mins, &segs, ui).map_err(pdf_error)?, "application/pdf", "pdf"),
+        _ => return Err(bad("format must be md, txt, docx or pdf")),
     };
     Ok((body, ctype, ext, name))
 }
 
+/// Missing fonts are the user's to fix, so that error is not a server failure.
+fn pdf_error(e: anyhow::Error) -> ApiError {
+    let s = format!("{e:#}");
+    if s.starts_with(mra_pdf::NO_FONT) {
+        bad(s)
+    } else {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, s)
+    }
+}
+
 async fn export_meeting(State(state): State<Shared>, Path((id, fmt)): Path<(String, String)>, Query(q): Query<ExportQ>) -> R<Response> {
-    let (body, ctype, ext, name) = render_export(&state, &id, &fmt, &q)?;
-    let fname = format!("{name}.{ext}");
-    let enc: String = fname
-        .bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
-        .collect();
+    let _one = state.heavy.lock().await;
+    let st = state.clone();
+    let (body, ctype, ext, name) = tokio::task::spawn_blocking(move || render_export(&st, &id, &fmt, &q)).await??;
     Ok(Response::builder()
         .header(header::CONTENT_TYPE, ctype)
-        .header(header::CONTENT_DISPOSITION, format!("attachment; filename=\"meeting.{ext}\"; filename*=UTF-8''{enc}"))
+        .header(header::CONTENT_DISPOSITION, attachment(&format!("{name}.{ext}")))
         .body(Body::from(body))?)
 }
 

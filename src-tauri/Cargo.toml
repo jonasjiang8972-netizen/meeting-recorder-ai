@@ -15,6 +15,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 mra-core = { path = "../crates/core" }
 mra-asr = { path = "../crates/asr" }
+mra-media = { path = "../crates/media" }
+mra-pdf = { path = "../crates/pdf" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -23,7 +25,7 @@ tracing.workspace = true
 chrono.workspace = true
 uuid.workspace = true
 reqwest.workspace = true
-tauri = { version = "2", features = ["tray-icon", "protocol-asset"] }
+tauri = { version = "2", features = ["tray-icon", "protocol-asset", "macos-private-api"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
@@ -35,12 +37,19 @@ hound = "3.5"
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["static"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 sha2 = "0.10"
+base64 = "0.22"
 bzip2 = "0.5"
 tar = "0.4"
 futures = "0.3"
 crossbeam-channel = "0.5"
 dirs = "6"
+rusqlite.workspace = true
+zip = { version = "8", default-features = false, features = ["deflate"] }
 sysinfo = { version = "0.35", default-features = false, features = ["system"] }
+
+[dev-dependencies]
+# Mock app for the command tests (src/hang_tests.rs).
+tauri = { version = "2", features = ["test"] }
 
 [features]
 # Tauri custom protocol for production builds.

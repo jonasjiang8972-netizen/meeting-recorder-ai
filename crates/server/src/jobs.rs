@@ -11,7 +11,10 @@ use crate::state::Shared;
 use anyhow::{bail, Result};
 use mra_core::model::{MeetingStatus, TrackKind, UiLang};
 use mra_core::pipeline::{self, PipelineOptions};
+use mra_core::store::Speaker;
+use mra_core::voiceprint;
 use rusqlite::params;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub async fn worker(state: Shared, mut rx: tokio::sync::mpsc::UnboundedReceiver<String>) {
@@ -99,6 +102,14 @@ pub(crate) fn local_asr(state: &Shared) -> Result<Arc<asr::local::LocalAsr>> {
     Ok(a)
 }
 
+/// Who speaks when on one track, and the voices of those speakers (only when
+/// there are known voices to compare them with).
+struct Diarized {
+    spans: Vec<crate::diarize::Span>,
+    infos: Vec<crate::diarize::SpeakerInfo>,
+    voices: HashMap<i32, Vec<f32>>,
+}
+
 async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     let (tracks, num_speakers) = {
         let db = state.db.lock().unwrap();
@@ -115,7 +126,9 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     let ui = state.ui_lang();
     let two_tracks = tracks.len() > 1;
     let mut rows: Vec<(TrackKind, Utterance, Option<String>)> = Vec::new();
-    let mut speaker_rows: Vec<(String, i32, String, String, Option<f32>, i64)> = Vec::new();
+    let mut speaker_rows: Vec<Speaker> = Vec::new();
+    let mut found: Vec<(Speaker, Vec<f32>)> = Vec::new();
+    let known = crate::voices::Known::load(state);
     let mut next_speaker = 1usize;
     let mut duration_ms = 0i64;
     let mut timings: Vec<(String, f32)> = Vec::new();
@@ -132,12 +145,14 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
 
         // 1. Diarization first (light models; also used with cloud ASR), so local
         //    ASR can run per speaker turn and every line has exactly one speaker.
-        let mut diar: Option<(Vec<crate::diarize::Span>, Vec<crate::diarize::SpeakerInfo>)> = None;
+        #[cfg_attr(not(feature = "local-asr"), allow(unused_mut))]
+        let mut diar: Option<Diarized> = None;
         #[cfg(feature = "local-asr")]
         if state.cfg.diarization {
             state.set_progress(id, &format!("diarize:{}", kind.as_str()), 0, 1);
             let s = samples.clone();
             let st = state.clone();
+            let compare = !known.is_empty();
             let n = if *kind == TrackKind::Mic && two_tracks { 0 } else { num_speakers };
             let t_d = std::time::Instant::now();
             let res = tokio::task::spawn_blocking(move || {
@@ -156,14 +171,19 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
                 let cls = |b: &[f32]| models.gender(b);
                 let cls_ref = models.has_tagger().then_some(&cls as &dyn Fn(&[f32]) -> Option<&'static str>);
                 let infos = crate::diarize::speaker_infos(&s, &spans, cls_ref);
-                anyhow::Ok((spans, infos))
+                let voices = if compare {
+                    infos.iter().filter_map(|i| Some((i.index, models.voice(&crate::diarize::clips(&s, &spans, i.index))?))).collect()
+                } else {
+                    HashMap::new()
+                };
+                anyhow::Ok(Diarized { spans, infos, voices })
             })
             .await?;
             let d_s = t_d.elapsed().as_secs_f32();
             timings.push((format!("diarize:{}", kind.as_str()), d_s));
             tracing::info!(meeting = %id, track = kind.as_str(), audio_s = secs, diarize_s = d_s, "diarization done");
             match res {
-                Ok(v) if !v.0.is_empty() => diar = Some(v),
+                Ok(v) if !v.spans.is_empty() => diar = Some(v),
                 Ok(_) => {}
                 Err(e) => tracing::warn!("diarization skipped: {e:#}"),
             }
@@ -180,7 +200,10 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
             AsrMode::Cloud => {
                 let u = asr::transcribe_cloud(&state.cloud_asr_settings(), &samples, &progress).await?;
                 let idx = match &diar {
-                    Some((spans, _)) => crate::diarize::assign(&u, spans),
+                    Some(d) => {
+                        let times: Vec<_> = u.iter().map(|u| crate::diarize::Utterance { start_ms: u.start_ms, end_ms: u.end_ms }).collect();
+                        crate::diarize::assign(&times, &d.spans)
+                    }
                     None => vec![None; u.len()],
                 };
                 (u, idx)
@@ -191,7 +214,7 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
                     let a = local_asr(state)?;
                     let s = samples.clone();
                     let regions = match &diar {
-                        Some((spans, _)) => crate::diarize::regions(spans, s.len(), audio::SR),
+                        Some(d) => crate::diarize::regions(&d.spans, s.len(), audio::SR),
                         None => vec![crate::diarize::Region { start: 0, end: s.len(), speaker: None }],
                     };
                     tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -230,14 +253,14 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
 
         // 3. Speaker names in order of first appearance.
         let mut speakers: Vec<Option<String>> = vec![None; utts.len()];
-        if let Some((_, infos)) = &diar {
+        if let Some(d) = &mut diar {
             let mut order: Vec<i32> = Vec::new();
             for a in spk_idx.iter().flatten() {
                 if !order.contains(a) {
                     order.push(*a);
                 }
             }
-            let mut names = std::collections::HashMap::new();
+            let mut names = HashMap::new();
             for idx in &order {
                 let name = if two_tracks && *kind == TrackKind::Mic && order.len() == 1 {
                     kind.label(ui).to_string()
@@ -246,15 +269,19 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
                     next_speaker += 1;
                     n
                 };
-                let info = infos.iter().find(|i| i.index == *idx);
-                speaker_rows.push((
-                    kind.as_str().to_string(),
-                    *idx,
-                    name.clone(),
-                    info.map(|i| i.gender.to_string()).unwrap_or_default(),
-                    info.and_then(|i| i.pitch_hz),
-                    info.map(|i| i.talk_ms).unwrap_or(0),
-                ));
+                let info = d.infos.iter().find(|i| i.index == *idx);
+                let row = Speaker {
+                    track: kind.as_str().to_string(),
+                    idx: *idx as i64,
+                    name: name.clone(),
+                    gender: info.map(|i| i.gender.to_string()).unwrap_or_default(),
+                    pitch_hz: info.and_then(|i| i.pitch_hz),
+                    talk_ms: info.map(|i| i.talk_ms).unwrap_or(0),
+                };
+                if let Some(v) = d.voices.remove(idx) {
+                    found.push((row.clone(), v));
+                }
+                speaker_rows.push(row);
                 names.insert(*idx, name);
             }
             speakers = spk_idx.iter().map(|a| a.and_then(|a| names.get(&a).cloned())).collect();
@@ -275,10 +302,10 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
         )?;
     }
     tx.execute("DELETE FROM web_speakers WHERE meeting_id=?1", [id])?;
-    for (track, idx, name, gender, pitch, talk) in &speaker_rows {
+    for r in &speaker_rows {
         tx.execute(
             "INSERT INTO web_speakers(meeting_id,track,idx,name,gender,pitch_hz,talk_ms) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![id, track, idx, name, gender, pitch, talk],
+            params![id, r.track, r.idx, r.name, r.gender, r.pitch_hz, r.talk_ms],
         )?;
     }
     let lang = dominant_lang(rows.iter().map(|r| &r.1));
@@ -291,6 +318,14 @@ async fn transcribe(state: &Shared, id: &str) -> Result<()> {
     )?;
     tx.execute("UPDATE meetings SET duration_ms=?2 WHERE id=?1", params![id, duration_ms])?;
     tx.commit()?;
+    voiceprint::reset_matches(&db, id)?;
+    if !found.is_empty() {
+        // A recognition problem must not cost the transcript.
+        match known.apply(&db, id, &found) {
+            Ok(n) => tracing::info!(meeting = %id, speakers = found.len(), recognised = n, "known voices"),
+            Err(e) => tracing::warn!(meeting = %id, "voice recognition: {e:#}"),
+        }
+    }
 
     let tracks = db.tracks(id)?;
     drop(db);

@@ -7,6 +7,7 @@
 // Only "audio capture" permission (NSAudioCaptureUsageDescription) is needed,
 // not screen recording.
 
+import AVFoundation
 import AudioToolbox
 import CoreAudio
 import Foundation
@@ -52,6 +53,16 @@ private func ownProcessObject() -> AudioObjectID? {
     return (st == noErr && obj != kAudioObjectUnknown) ? obj : nil
 }
 
+/// The device the person hears meetings on (not the alert-sound device).
+private func defaultOutput() throws -> AudioObjectID {
+    let dev = try getProperty(
+        AudioObjectID(kAudioObjectSystemObject),
+        kAudioHardwarePropertyDefaultOutputDevice,
+        AudioObjectID(kAudioObjectUnknown))
+    if dev == kAudioObjectUnknown { throw TapError.status("no output device", -1) }
+    return dev
+}
+
 private final class TapSession {
     let callback: MraAudioCallback
     let ctx: UnsafeMutableRawPointer?
@@ -81,10 +92,7 @@ private final class TapSession {
         channels = Int32(asbd.mChannelsPerFrame)
         _ = asbd
 
-        let outputDevice = try getProperty(
-            AudioObjectID(kAudioObjectSystemObject),
-            kAudioHardwarePropertyDefaultSystemOutputDevice,
-            AudioObjectID(kAudioObjectUnknown))
+        let outputDevice = try defaultOutput()
         let outputUID = try getProperty(outputDevice, kAudioDevicePropertyDeviceUID, "" as CFString) as String
 
         let aggDesc: [String: Any] = [
@@ -128,6 +136,8 @@ private final class TapSession {
                 AudioDeviceDestroyIOProcID(aggregateID, p)
             }
             AudioHardwareDestroyAggregateDevice(aggregateID)
+            // Let a callback already on the queue finish: Rust frees ctx next.
+            queue.sync {}
         }
         if tapID != kAudioObjectUnknown {
             AudioHardwareDestroyProcessTap(tapID)
@@ -168,4 +178,38 @@ public func mra_tap_stop() {
     defer { lock.unlock() }
     session?.stop()
     session = nil
+}
+
+/// Whether the microphone may be used. Shows the system prompt if it was never
+/// answered and waits for the answer: never call this on the main thread.
+@_cdecl("mra_ask_mic_permission")
+public func mra_ask_mic_permission() -> Bool {
+    switch AVCaptureDevice.authorizationStatus(for: .audio) {
+    case .authorized:
+        return true
+    case .notDetermined:
+        let answered = DispatchSemaphore(value: 0)
+        AVCaptureDevice.requestAccess(for: .audio) { _ in answered.signal() }
+        answered.wait()
+        return AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+    default:
+        return false
+    }
+}
+
+/// Writes the default output device's UID and name (UTF-8, NUL-terminated,
+/// `len` bytes each) and returns its sample rate, or 0 when there is none.
+@_cdecl("mra_output_device")
+public func mra_output_device(_ uid: UnsafeMutablePointer<CChar>, _ name: UnsafeMutablePointer<CChar>, _ len: Int32) -> Double {
+    do {
+        let dev = try defaultOutput()
+        let u = try getProperty(dev, kAudioDevicePropertyDeviceUID, "" as CFString) as String
+        let rate = try getProperty(dev, kAudioDevicePropertyNominalSampleRate, Float64(0))
+        let n = (try? getProperty(dev, kAudioObjectPropertyName, "" as CFString) as String) ?? u
+        strlcpy(uid, u, Int(len))
+        strlcpy(name, n, Int(len))
+        return rate
+    } catch {
+        return 0
+    }
 }

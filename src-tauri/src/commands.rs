@@ -12,7 +12,8 @@ use mra_core::langpack::{self, coverage, APAC_POP_M};
 use mra_core::llm::{region_presets, OpenAiCompatClient, ProviderConfig};
 use mra_core::model::*;
 use mra_core::pipeline::{self, PipelineOptions};
-use mra_core::redact::{RedactOptions, Redactor};
+use mra_core::learn::{self, Learned};
+use mra_core::redact::Redactor;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -51,7 +52,7 @@ fn macos_ok(v: &str) -> bool {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn app_info(app: tauri::AppHandle, state: State<AppState>) -> AppInfo {
     let os_version = sysinfo::System::os_version().unwrap_or_default();
     let platform = std::env::consts::OS.to_string();
@@ -77,29 +78,29 @@ pub fn app_info(app: tauri::AppHandle, state: State<AppState>) -> AppInfo {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_setting(state: State<AppState>, key: String) -> Option<String> {
     state.setting(&key)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_setting(state: State<AppState>, key: String, value: String) -> CmdResult<()> {
     state.db.lock().unwrap().set_setting(&key, &value).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn input_devices() -> Vec<String> {
     crate::audio::input_devices()
 }
 
 // ---------------------------------------------------------------- meetings
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_meetings(state: State<AppState>, limit: Option<i64>, offset: Option<i64>) -> CmdResult<Vec<Meeting>> {
     state.db.lock().unwrap().list_meetings(limit.unwrap_or(200), offset.unwrap_or(0)).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn search_meetings(state: State<AppState>, q: String) -> CmdResult<Vec<Meeting>> {
     let db = state.db.lock().unwrap();
     let ids = db.search(&q).map_err(err)?;
@@ -125,7 +126,7 @@ pub struct MinutesView {
     minutes: Minutes,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_meeting(state: State<AppState>, id: String) -> CmdResult<MeetingDetail> {
     let db = state.db.lock().unwrap();
     let meeting = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
@@ -156,7 +157,7 @@ pub struct MeetingPatch {
     domain_id: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn update_meeting(state: State<AppState>, id: String, patch: MeetingPatch) -> CmdResult<Meeting> {
     let db = state.db.lock().unwrap();
     let mut m = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
@@ -178,15 +179,17 @@ pub fn update_meeting(state: State<AppState>, id: String, patch: MeetingPatch) -
 
 /// F-46: deletes audio, text, minutes and cloud-call records; the folder is
 /// removed from disk.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_meeting(state: State<AppState>, id: String) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    if let Some(m) = db.get_meeting(&id).map_err(err)? {
+    let meeting = state.db.lock().unwrap().get_meeting(&id).map_err(err)?;
+    if let Some(m) = meeting {
         let folder = std::path::Path::new(&m.folder);
         if folder.starts_with(&state.meetings_dir) && folder.exists() {
             std::fs::remove_dir_all(folder).map_err(err)?;
         }
     }
+    let db = state.db.lock().unwrap();
+    mra_core::store::delete_meeting(&db, &id).map_err(err)?;
     db.delete_meeting(&id).map_err(err)
 }
 
@@ -197,14 +200,17 @@ pub struct RecordingStatus {
     meeting_id: String,
     elapsed_ms: i64,
     paused: bool,
+    /// Tracks that are not being recorded: the person chose to go on without them (C5).
+    missing: Vec<TrackKind>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn recording_status(state: State<AppState>) -> Option<RecordingStatus> {
     state.recorder.lock().unwrap().as_ref().map(|r| RecordingStatus {
         meeting_id: r.meeting_id.clone(),
         elapsed_ms: r.elapsed_ms(),
         paused: r.is_paused(),
+        missing: r.missing(),
     })
 }
 
@@ -215,6 +221,11 @@ pub struct StartArgs {
     template_id: Option<String>,
     cloud_policy: Option<CloudPolicy>,
     locked_lang: Option<String>,
+    /// T6: save captions (and translate them into `live_lang`); only settable before recording.
+    #[serde(default)]
+    live_captions: bool,
+    #[serde(default)]
+    live_lang: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -222,10 +233,15 @@ pub struct StartResult {
     meeting_id: String,
     /// Why system audio is not being captured, if it is not.
     system_error: Option<String>,
+    /// Why the microphone is not being captured, if it is not.
+    mic_error: Option<String>,
 }
 
 #[tauri::command]
 pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: StartArgs) -> CmdResult<StartResult> {
+    // Ends a running self-check and keeps a new one out until recording has started.
+    let mut check = state.check.lock().unwrap();
+    check.take();
     if state.recorder.lock().unwrap().is_some() {
         return Err("already recording".into());
     }
@@ -251,9 +267,15 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: S
     state.db.lock().unwrap().insert_meeting(&meeting).map_err(err)?;
 
     let emit_app = app.clone();
-    let emit: recorder::Emit = Arc::new(move |e: RecEvent| {
+    let mut emit: recorder::Emit = Arc::new(move |e: RecEvent| {
         let _ = emit_app.emit("rec", e);
     });
+    if args.live_captions {
+        let local_only = meeting.cloud_policy == CloudPolicy::LocalOnly;
+        emit = crate::live::wrap(&app, &meeting.id, args.live_lang.clone().filter(|l| !l.is_empty()), local_only, emit);
+    }
+    // Live transcription needs the processor and memory more.
+    state.local_ai.stop();
     let rec = Recorder::start(
         RecorderConfig { meeting_id: meeting.id.clone(), folder, locked_lang: args.locked_lang.filter(|l| !l.is_empty()) },
         state.hub.clone(),
@@ -264,20 +286,20 @@ pub async fn start_recording(app: AppHandle, state: State<'_, AppState>, args: S
         let _ = state.db.lock().unwrap().delete_meeting(&meeting.id);
         err(e)
     })?;
-    let system_error = rec.system_error.clone();
+    let (system_error, mic_error) = (rec.system_error.clone(), rec.mic_error.clone());
     *state.recorder.lock().unwrap() = Some(rec);
     crate::tray::set_recording(&app, true);
-    Ok(StartResult { meeting_id: meeting.id, system_error })
+    Ok(StartResult { meeting_id: meeting.id, system_error, mic_error })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn pause_recording(state: State<AppState>) {
     if let Some(r) = state.recorder.lock().unwrap().as_ref() {
         r.pause();
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn resume_recording(state: State<AppState>) {
     if let Some(r) = state.recorder.lock().unwrap().as_ref() {
         r.resume();
@@ -289,6 +311,7 @@ pub async fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> CmdRe
     let rec = state.recorder.lock().unwrap().take().ok_or("not recording")?;
     let id = rec.meeting_id.clone();
     crate::tray::set_recording(&app, false);
+    crate::overlay::close(&app);
     {
         let db = state.db.lock().unwrap();
         db.update_meeting_status(&id, MeetingStatus::Transcribing).map_err(err)?;
@@ -326,6 +349,16 @@ pub struct PipelineEvent {
     status: Option<MeetingStatus>,
 }
 
+impl PipelineEvent {
+    pub fn progress(id: &str, stage: &str, done: usize, total: usize) -> Self {
+        Self { meeting_id: id.into(), stage: stage.into(), done, total, status: None }
+    }
+    /// `status` None (meeting gone) still ends the progress display.
+    pub fn finished(id: &str, status: Option<MeetingStatus>) -> Self {
+        Self { meeting_id: id.into(), stage: "finished".into(), done: 1, total: 1, status: status.or(Some(MeetingStatus::Failed)) }
+    }
+}
+
 fn template_hint(id: Option<&str>) -> String {
     let v: serde_json::Value = serde_json::from_str(TEMPLATES_JSON).unwrap_or_default();
     v.as_array()
@@ -342,21 +375,16 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
             return;
         }
         let meeting = state.db.lock().unwrap().get_meeting(&meeting_id).ok().flatten();
-        let Some(meeting) = meeting else { return };
+        let Some(meeting) = meeting else {
+            state.processing.lock().unwrap().remove(&meeting_id);
+            return;
+        };
         let glossary = state.glossary(meeting.domain_id.as_deref());
         let client = state.llm_client();
-        let redact = if state.setting("redact_enabled").as_deref() != Some("0") {
-            let custom: Vec<String> = state
-                .setting("redact_custom")
-                .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
-                .unwrap_or_default();
-            Some(RedactOptions::all(custom))
-        } else {
-            None
-        };
         let opt = PipelineOptions {
             ui_lang: state.ui_lang(),
-            redact,
+            // Redaction happens in the client (`llm_recording`), for every feature.
+            redact: None,
             template_hint: template_hint(meeting.template_id.as_deref()),
             refine_model: client.as_ref().map(|c| c.1.clone()).unwrap_or_default(),
             summary_model: client.as_ref().map(|c| c.2.clone()).unwrap_or_default(),
@@ -367,12 +395,44 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
         let progress: pipeline::Progress = Arc::new(move |stage: &str, done: usize, total: usize| {
             let _ = app2.emit("pipeline", PipelineEvent { meeting_id: mid.clone(), stage: stage.into(), done, total, status: None });
         });
-        let res = pipeline::process_meeting(
+        // D1: who spoke when, before anything reads the transcript.
+        let diarized = state.db.lock().unwrap().job_status(&meeting_id, "diarize").ok().flatten().as_deref() == Some("done");
+        if !diarized {
+            progress("diarizing", 0, 1);
+            let app3 = app.clone();
+            let mid = meeting_id.clone();
+            let r = tauri::async_runtime::spawn_blocking(move || crate::speakers::diarize_meeting(&app3.state::<AppState>(), &mid)).await;
+            match r {
+                Ok(Ok(())) => {
+                    let _ = state.db.lock().unwrap().set_job(&meeting_id, "diarize", "done", None);
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!("diarization skipped for {meeting_id}: {e:#}");
+                    let _ = state.db.lock().unwrap().set_job(&meeting_id, "diarize", "failed", Some(&format!("{e:#}")));
+                }
+                Err(e) => tracing::warn!("diarization task: {e}"),
+            }
+        }
+        // PRD 5.9: the AI pass of the meeting's template writes the minutes;
+        // with automatic generation off only refine runs.
+        let mut template = {
+            let db = state.db.lock().unwrap();
+            let tid = meeting.template_id.clone().unwrap_or_else(|| mra_core::ai::DEFAULT_TEMPLATE.into());
+            mra_core::ai::template(&db, &tid)
+                .or_else(|_| mra_core::ai::template(&db, mra_core::ai::DEFAULT_TEMPLATE))
+                .expect("built-in template")
+        };
+        if !crate::ai_cmds::auto_enabled(&state) {
+            template.sections.clear();
+        }
+        let recording = state.llm_recording("pipeline", Some(&meeting_id));
+        let res = mra_core::ai::process_meeting(
             &state.db,
-            client.as_ref().map(|c| c.0.as_ref()),
+            recording.as_ref().map(|c| c as &dyn mra_core::llm::LlmClient),
             &meeting_id,
             glossary.as_ref(),
             &opt,
+            template,
             progress,
         )
         .await;
@@ -384,32 +444,68 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
                 MeetingStatus::Failed
             }
         };
-        write_archive(&state, &meeting_id);
+        let (app3, mid) = (app.clone(), meeting_id.clone());
+        let r = tauri::async_runtime::spawn_blocking(move || {
+            let state = app3.state::<AppState>();
+            // Before the local model: it takes minutes, and the transcript is ready now.
+            write_archive(&state, &mid);
+            // PRD 5.13 V2: no cloud minutes, so let the on-device model write them.
+            if matches!(status, MeetingStatus::Done | MeetingStatus::Queued) && crate::local_ai::after_processing(&app3, &mid) {
+                write_archive(&state, &mid);
+            }
+        })
+        .await;
+        if let Err(e) = r {
+            tracing::error!("archiving {meeting_id}: {e}");
+        }
         state.processing.lock().unwrap().remove(&meeting_id);
         let _ = app.emit("pipeline", PipelineEvent { meeting_id, stage: "finished".into(), done: 1, total: 1, status: Some(status) });
     });
 }
 
-/// Keeps transcript.txt / minutes.md / minutes.docx next to the audio (F-41).
-fn write_archive(state: &AppState, meeting_id: &str) {
-    let db = state.db.lock().unwrap();
-    let (Ok(Some(m)), Ok(segs)) = (db.get_meeting(meeting_id), db.segments(meeting_id)) else { return };
+const TRANSCRIPT: &str = "transcript.txt";
+
+/// Keeps transcript.txt / minutes.md / minutes.docx / minutes.pdf next to the audio (F-41).
+pub(crate) fn write_archive(state: &AppState, meeting_id: &str) {
+    tracing::info!("archive of {meeting_id}: started");
     let ui = state.ui_lang();
-    let dir = std::path::Path::new(&m.folder);
-    let _ = std::fs::write(dir.join("transcript.txt"), export::transcript_text(&segs, ui));
-    if let Ok(Some((_, _, _, mins))) = db.latest_summary(meeting_id) {
-        if let Ok(md) = export::minutes_markdown(&m, &mins, ui) {
-            let _ = std::fs::write(dir.join("minutes.md"), md);
+    let (m, segs, minutes) = {
+        let db = state.db.lock().unwrap();
+        let (Ok(Some(m)), Ok(segs)) = (db.get_meeting(meeting_id), db.segments(meeting_id)) else {
+            tracing::warn!("archive of {meeting_id}: meeting not readable");
+            return;
+        };
+        (m, segs, db.latest_summary(meeting_id).ok().flatten())
+    };
+    let save = |name: &str, data: anyhow::Result<Vec<u8>>| {
+        let r = data.and_then(|d| Ok(std::fs::write(std::path::Path::new(&m.folder).join(name), d)?));
+        if let Err(e) = r {
+            tracing::warn!("{name} of {meeting_id}: {e:#}");
         }
-        if let Ok(docx) = export::minutes_docx(&m, &mins, &segs, ui) {
-            let _ = std::fs::write(dir.join("minutes.docx"), docx);
+    };
+    save(TRANSCRIPT, Ok(export::transcript_text(&segs, ui).into_bytes()));
+    if let Some((_, _, _, mins)) = minutes {
+        save("minutes.md", export::minutes_markdown(&m, &mins, ui).map(String::into_bytes));
+        save("minutes.docx", export::minutes_docx(&m, &mins, &segs, ui));
+        save("minutes.pdf", mra_pdf::minutes_pdf(&m, &mins, &segs, ui));
+    }
+    tracing::info!("archive of {meeting_id}: finished");
+}
+
+/// Startup: v0.2.0 froze before archiving, leaving finished meetings without files (S8).
+pub(crate) fn write_missing_archives(state: &AppState) {
+    let done = state.db.lock().unwrap().list_meetings(100_000, 0).unwrap_or_default();
+    for m in done.into_iter().filter(|m| m.status == MeetingStatus::Done) {
+        let dir = std::path::Path::new(&m.folder);
+        if dir.is_dir() && !dir.join(TRANSCRIPT).exists() && !state.is_busy(&m.id) {
+            write_archive(state, &m.id);
         }
     }
 }
 
 /// Re-runs post-processing; with `regenerate` the summary is redone (e.g.
 /// after switching the template, F-22) without re-paying for refine.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn process_meeting(app: AppHandle, state: State<AppState>, id: String, regenerate: bool) -> CmdResult<()> {
     if regenerate {
         let db = state.db.lock().unwrap();
@@ -418,6 +514,41 @@ pub fn process_meeting(app: AppHandle, state: State<AppState>, id: String, regen
     }
     spawn_processing(app, id);
     Ok(())
+}
+
+/// Sets a meeting's missing duration from its longest saved track.
+fn fill_duration(state: &AppState, id: &str) {
+    let tracks = state.db.lock().unwrap().tracks(id).unwrap_or_default();
+    let ms = tracks.iter().filter_map(|(_, p, _)| recorder::wav_duration_ms(std::path::Path::new(p))).max().unwrap_or(0);
+    if ms == 0 {
+        return;
+    }
+    let db = state.db.lock().unwrap();
+    if let Ok(Some(mut m)) = db.get_meeting(id) {
+        if m.duration_ms == 0 {
+            m.duration_ms = ms;
+            if let Err(e) = db.update_meeting(&m) {
+                tracing::warn!("duration of {id} not saved: {e:#}");
+            }
+        }
+    }
+}
+
+/// Meetings recovered by v0.2.0 were left with a zero duration.
+pub(crate) fn fill_missing_durations(state: &AppState) {
+    let zero: Vec<String> = state
+        .db
+        .lock()
+        .unwrap()
+        .list_meetings(10_000, 0)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| m.duration_ms == 0 && m.status != MeetingStatus::Recording)
+        .map(|m| m.id)
+        .collect();
+    for id in zero {
+        fill_duration(state, &id);
+    }
 }
 
 /// Startup: resume meetings interrupted by a crash or a lost network (F-05, PRD 4.6).
@@ -436,6 +567,12 @@ pub fn resume_unfinished(app: &AppHandle) {
         .filter(|m| m.status == MeetingStatus::Recording)
         .map(|m| m.id)
         .collect();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app2.state::<AppState>();
+        fill_missing_durations(&state);
+        write_missing_archives(&state);
+    });
     for id in crashed {
         let app2 = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
@@ -452,6 +589,7 @@ pub fn resume_unfinished(app: &AppHandle) {
                     tracing::warn!("recovery of {path} failed: {e:#}");
                 }
             }
+            fill_duration(&state, &id);
             {
                 let mut db = state.db.lock().unwrap();
                 let _ = db.update_meeting_status(&id, MeetingStatus::Transcribing);
@@ -461,67 +599,110 @@ pub fn resume_unfinished(app: &AppHandle) {
         });
     }
     for id in ids {
-        spawn_processing(app.clone(), id);
+        if !crate::import::resume(app, &id) {
+            spawn_processing(app.clone(), id);
+        }
     }
 }
 
 // ---------------------------------------------------------------- corrections
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reject_correction(state: State<AppState>, meeting_id: String, id: i64) -> CmdResult<()> {
     pipeline::reject_correction(&state.db, &meeting_id, id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn accept_correction(state: State<AppState>, meeting_id: String, id: i64) -> CmdResult<()> {
     pipeline::accept_correction(&state.db, &meeting_id, id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn reject_all_ai(state: State<AppState>, meeting_id: String) -> CmdResult<()> {
     pipeline::reject_all_llm(&state.db, &meeting_id).map_err(err)
 }
 
-#[tauri::command]
-pub fn edit_segment(state: State<AppState>, segment_id: i64, text: String) -> CmdResult<()> {
-    state.db.lock().unwrap().update_segment_user(segment_id, &text).map_err(err)
+/// A correction the glossary could learn from (F-24).
+#[derive(Serialize)]
+pub struct Learnable {
+    from: String,
+    to: String,
+    /// Glossary of the meeting, if it has one.
+    domain_id: Option<String>,
 }
 
-#[tauri::command]
-pub fn set_action_done(state: State<AppState>, meeting_id: String, index: usize, done: bool) -> CmdResult<()> {
+/// Saves a manual edit; returns what the glossary could learn from it.
+#[tauri::command(async)]
+pub fn edit_segment(state: State<AppState>, segment_id: i64, text: String) -> CmdResult<Option<Learnable>> {
+    let ask = state.setting("glossary_learn").as_deref() != Some("0");
+    let default_domain = state.setting("default_domain").filter(|d| !d.is_empty());
     let db = state.db.lock().unwrap();
-    let (_, provider, model, mut m) = db.latest_summary(&meeting_id).map_err(err)?.ok_or("no minutes")?;
-    if let Some(a) = m.action_items.get_mut(index) {
-        a.done = done;
-    }
-    db.insert_summary(&meeting_id, &provider, &model, &m).map_err(err)?;
-    Ok(())
+    let (old, meeting): (String, String) = db
+        .conn
+        .query_row("SELECT text_final,meeting_id FROM segments WHERE id=?1", [segment_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(err)?;
+    db.update_segment_user(segment_id, &text).map_err(err)?;
+    let Some((from, to)) = mra_core::dict::suggest_term(&old, &text).filter(|_| ask) else { return Ok(None) };
+    let domain_id = db.get_meeting(&meeting).map_err(err)?.and_then(|m| m.domain_id).filter(|d| !d.is_empty()).or(default_domain);
+    let known = match &domain_id {
+        Some(d) => db.terms(d).map_err(err)?.iter().any(|t| t.term == to && t.aliases.contains(&from)),
+        None => false,
+    };
+    Ok((!known).then_some(Learnable { from, to, domain_id }))
+}
+
+/// Adds "from is misheard for to" to a glossary and records the meeting.
+#[tauri::command(async)]
+pub fn glossary_learn(state: State<AppState>, meeting_id: String, domain_id: String, from: String, to: String) -> CmdResult<Learned> {
+    learn::learn(&mut state.db.lock().unwrap(), &meeting_id, &domain_id, &from, &to, "user").map_err(err)
+}
+
+#[tauri::command(async)]
+pub fn glossary_unlearn(state: State<AppState>, domain_id: String, learned: Learned) -> CmdResult<()> {
+    learn::unlearn(&mut state.db.lock().unwrap(), &domain_id, &learned).map_err(err)
+}
+
+/// Meetings learned terms came from: term id -> (meeting id, title).
+#[tauri::command(async)]
+pub fn term_origin(state: State<AppState>, domain_id: String) -> CmdResult<std::collections::HashMap<String, (String, String)>> {
+    learn::origins(&state.db.lock().unwrap(), &domain_id).map_err(err)
+}
+
+#[tauri::command(async)]
+pub fn set_action_done(state: State<AppState>, meeting_id: String, index: usize, done: bool) -> CmdResult<()> {
+    mra_core::ai::set_action_done(&state.db.lock().unwrap(), &meeting_id, index, done).map_err(err)
 }
 
 // ---------------------------------------------------------------- export
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn export_meeting(state: State<AppState>, id: String, format: String, path: String) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    let m = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
-    let segs = db.segments(&id).map_err(err)?;
-    let mins = db.latest_summary(&id).map_err(err)?.map(|x| x.3).unwrap_or_default();
     let ui = state.ui_lang();
+    let (m, segs, mins) = {
+        let db = state.db.lock().unwrap();
+        (
+            db.get_meeting(&id).map_err(err)?.ok_or("not found")?,
+            db.segments(&id).map_err(err)?,
+            db.latest_summary(&id).map_err(err)?.map(|x| x.3).unwrap_or_default(),
+        )
+    };
     match format.as_str() {
         "md" => std::fs::write(&path, export::minutes_markdown(&m, &mins, ui).map_err(err)?),
         "docx" => std::fs::write(&path, export::minutes_docx(&m, &mins, &segs, ui).map_err(err)?),
+        "pdf" => std::fs::write(&path, mra_pdf::minutes_pdf(&m, &mins, &segs, ui).map_err(err)?),
         "txt" => std::fs::write(&path, export::transcript_text(&segs, ui)),
         _ => return Err("unknown format".into()),
     }
     .map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn minutes_markdown(state: State<AppState>, id: String) -> CmdResult<String> {
+    let ui = state.ui_lang();
     let db = state.db.lock().unwrap();
     let m = db.get_meeting(&id).map_err(err)?.ok_or("not found")?;
     let mins = db.latest_summary(&id).map_err(err)?.map(|x| x.3).unwrap_or_default();
-    export::minutes_markdown(&m, &mins, state.ui_lang()).map_err(err)
+    export::minutes_markdown(&m, &mins, ui).map_err(err)
 }
 
 #[derive(Serialize)]
@@ -529,7 +710,7 @@ pub struct DefaultExportName {
     name: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn default_export_name(state: State<AppState>, id: String) -> CmdResult<DefaultExportName> {
     let m = state.db.lock().unwrap().get_meeting(&id).map_err(err)?.ok_or("not found")?;
     Ok(DefaultExportName { name: export::archive_name(&m) })
@@ -538,17 +719,15 @@ pub fn default_export_name(state: State<AppState>, id: String) -> CmdResult<Defa
 // ---------------------------------------------------------------- privacy
 
 /// F-34: what would be sent for the first chunk, after redaction.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn preview_cloud_payload(state: State<AppState>, id: String) -> CmdResult<String> {
-    let db = state.db.lock().unwrap();
-    let segs = db.segments(&id).map_err(err)?;
+    let segs = state.db.lock().unwrap().segments(&id).map_err(err)?;
     let chunks = make_chunks(&segs, 1500, state.ui_lang());
     let text = chunks.first().map(|c| c.text.clone()).unwrap_or_default();
-    if state.setting("redact_enabled").as_deref() == Some("0") {
-        return Ok(text);
-    }
-    let custom: Vec<String> = state.setting("redact_custom").map(|s| s.lines().map(String::from).collect()).unwrap_or_default();
-    Ok(Redactor::new().redact(&text, &RedactOptions::all(custom)))
+    Ok(match state.redact_options() {
+        Some(opt) => Redactor::new().redact(&text, &opt),
+        None => text,
+    })
 }
 
 // ---------------------------------------------------------------- glossary & templates
@@ -562,7 +741,7 @@ pub struct DomainView {
     count: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_domains(state: State<AppState>) -> CmdResult<Vec<DomainView>> {
     Ok(state
         .db
@@ -575,19 +754,19 @@ pub fn list_domains(state: State<AppState>) -> CmdResult<Vec<DomainView>> {
         .collect())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_domain(state: State<AppState>, name: String) -> CmdResult<String> {
     let id = format!("user_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     state.db.lock().unwrap().upsert_domain(&id, &name, &name, false).map_err(err)?;
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_terms(state: State<AppState>, domain_id: String) -> CmdResult<Vec<Term>> {
     state.db.lock().unwrap().terms(&domain_id).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn import_terms_file(state: State<AppState>, domain_id: String, path: String) -> CmdResult<usize> {
     let content = std::fs::read_to_string(&path).map_err(err)?;
     let is_csv = path.to_lowercase().ends_with(".csv");
@@ -595,7 +774,7 @@ pub fn import_terms_file(state: State<AppState>, domain_id: String, path: String
     state.db.lock().unwrap().insert_terms(&terms).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_term(state: State<AppState>, term: Term) -> CmdResult<()> {
     let mut t = term;
     if t.id.is_empty() {
@@ -604,7 +783,7 @@ pub fn save_term(state: State<AppState>, term: Term) -> CmdResult<()> {
     state.db.lock().unwrap().insert_terms(&[t]).map(|_| ()).map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_term(state: State<AppState>, id: String) -> CmdResult<()> {
     state.db.lock().unwrap().delete_term(&id).map_err(err)
 }
@@ -629,15 +808,11 @@ pub struct ProvidersView {
     active: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_providers(state: State<AppState>) -> CmdResult<ProvidersView> {
     let region = state.setting("region").unwrap_or_else(|| "cn".into());
-    let saved = state
-        .db
-        .lock()
-        .unwrap()
-        .providers()
-        .map_err(err)?
+    let providers = state.db.lock().unwrap().providers().map_err(err)?;
+    let saved = providers
         .into_iter()
         .map(|(config, keyref)| ProviderView {
             key_masked: keychain::get(&keyref).ok().flatten().map(|k| keychain::masked(&k)),
@@ -647,7 +822,7 @@ pub fn get_providers(state: State<AppState>) -> CmdResult<ProvidersView> {
     Ok(ProvidersView { presets: region_presets(&region), saved, active: state.setting("provider_active") })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_provider(state: State<AppState>, config: ProviderConfig, api_key: Option<String>) -> CmdResult<()> {
     let keyref = format!("provider:{}", config.id);
     if let Some(k) = api_key.filter(|k| !k.trim().is_empty()) {
@@ -661,7 +836,7 @@ pub fn save_provider(state: State<AppState>, config: ProviderConfig, api_key: Op
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_provider(state: State<AppState>, id: String) -> CmdResult<()> {
     keychain::delete(&format!("provider:{id}")).map_err(err)?;
     state.db.lock().unwrap().delete_provider(&id).map_err(err)
@@ -696,7 +871,7 @@ pub struct PackView {
     languages: Vec<langpack::Language>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_langpacks(state: State<AppState>) -> Vec<PackView> {
     state
         .hub
@@ -732,7 +907,7 @@ pub async fn install_langpack(app: AppHandle, state: State<'_, AppState>, id: St
     res.map_err(err)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_langpack(state: State<AppState>, id: String) -> CmdResult<()> {
     state.hub.unload_all();
     models::remove_pack(state.hub.catalog(), state.hub.models_dir(), &id).map_err(err)

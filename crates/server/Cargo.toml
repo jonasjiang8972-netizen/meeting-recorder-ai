@@ -16,6 +16,7 @@ local-asr = ["dep:sherpa-onnx", "dep:mra-asr"]
 
 [dependencies]
 mra-core = { path = "../core" }
+mra-pdf = { path = "../pdf" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,6 +35,7 @@ mra-asr = { path = "../asr", optional = true }
 rand = "0.8"
 sha2 = "0.10"
 hex = "0.4"
+base64 = "0.22"
 futures = "0.3"
 rusqlite.workspace = true
 

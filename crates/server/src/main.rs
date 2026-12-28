@@ -10,17 +10,25 @@ mod asr;
 mod audio;
 mod bench;
 mod config;
+#[cfg(not(feature = "local-asr"))]
 mod diarize;
 mod jobs;
 mod ai;
 mod insight;
 mod live;
 mod manage;
+mod push;
+mod secrets;
 mod state;
 mod sysinfo;
 mod translate;
+mod voices;
+#[cfg(test)]
+mod tests_api;
 
 use anyhow::Result;
+#[cfg(feature = "local-asr")]
+use mra_asr::diarize;
 use config::Config;
 use mra_core::db::Db;
 use state::AppState;
@@ -70,6 +78,8 @@ async fn main() -> Result<()> {
     std::fs::create_dir_all(cfg.audio_dir())?;
     let db = Db::open(&cfg.db_path())?;
     state::init_server_tables(&db)?;
+    let secret_key = secrets::key(&cfg.data_dir)?;
+    mra_core::push::log_recover(&db)?;
     if cfg.password.is_empty() {
         tracing::warn!("MRA_PASSWORD is empty: anyone who can reach this server can use it");
     }
@@ -80,6 +90,8 @@ async fn main() -> Result<()> {
         cfg: cfg.clone(),
         db: Arc::new(Mutex::new(db)),
         jobs: tx,
+        secret_key,
+        heavy: tokio::sync::Mutex::new(()),
         progress: Mutex::new(HashMap::new()),
         translating: Mutex::new(HashMap::new()),
         ai_running: Mutex::new(HashMap::new()),
@@ -129,6 +141,22 @@ async fn main() -> Result<()> {
         })?;
     }
     jobs::resume_unfinished(&state)?;
+    {
+        // Audio cleanup (PRD 5.15 W6): now and once a day.
+        let s = state.clone();
+        tokio::spawn(async move {
+            let mut day = tokio::time::interval(std::time::Duration::from_secs(86_400));
+            loop {
+                day.tick().await;
+                let s = s.clone();
+                match tokio::task::spawn_blocking(move || manage::auto_cleanup(&s)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => tracing::warn!("audio cleanup: {e:#}"),
+                    Err(e) => tracing::warn!("audio cleanup: {e}"),
+                }
+            }
+        });
+    }
 
     let app = api::router(state).layer(tower_http::trace::TraceLayer::new_for_http());
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;

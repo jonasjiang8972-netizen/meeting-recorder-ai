@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Meeting Recorder AI",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "identifier": "ai.meetingrecorder.desktop",
   "build": {
     "frontendDist": "../ui/dist",
@@ -10,6 +10,7 @@
     "beforeBuildCommand": "pnpm build"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       {
         "label": "main",
@@ -64,9 +65,9 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA2NDdCNDU4OEMzRUI5NUUKUldSZXVUNk1XTFJIQnMxWFYySjVJS2xiU0l1WXZLK0dMRk1FcUdrUnloREtrSnNJSnRFNTU2VSsK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQ5OTk2QzBGQjg2NjM4QzQKUldURU9HYTREMnlaMlovaHU5YUpXUElCY3pBUkkwVXp6RHJSSjJMZU9DTHg4Ynp2USs5V2tmbjIK",
       "endpoints": [
-        "https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/releases/latest/download/latest.json"
+        "https://github.com/jonasjiang8972-netizen/meeting-recorder-ai/releases/latest/download/latest-k1.json"
       ],
       "windows": {
         "installMode": "passive"

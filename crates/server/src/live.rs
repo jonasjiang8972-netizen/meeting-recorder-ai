@@ -21,19 +21,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
-pub const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS web_live_captions (
-    meeting_id TEXT NOT NULL,
-    seq INTEGER NOT NULL,
-    start_ms INTEGER NOT NULL,
-    end_ms INTEGER NOT NULL,
-    text TEXT NOT NULL,
-    translation TEXT NOT NULL DEFAULT '',
-    lang TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (meeting_id, seq)
-);
-"#;
-
 /// Sentences waiting longer than this behind real time are dropped.
 const MAX_LAG_MS: i64 = 15_000;
 const SR: usize = 16_000;
@@ -336,10 +323,6 @@ pub fn load(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<(String, 
         })
         .collect();
     Ok((lang, caps))
-}
-
-pub fn clear(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM web_live_captions WHERE meeting_id=?1", [id]).map(|_| ())
 }
 
 pub fn size(conn: &rusqlite::Connection, id: &str) -> u64 {

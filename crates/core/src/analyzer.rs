@@ -248,6 +248,16 @@ fn build_summary(segments: &[Segment], ui: UiLang) -> String {
     }
 }
 
+/// Recomputes the stored talk times after speakers were merged or renamed.
+pub fn refresh_talk_time(db: &crate::db::Db, meeting_id: &str, ui: UiLang) -> anyhow::Result<()> {
+    let key = format!("analysis:{meeting_id}");
+    if let Some(mut a) = db.get_setting(&key)?.and_then(|s| serde_json::from_str::<Analysis>(&s).ok()) {
+        a.talk_time = analyze(&db.segments(meeting_id)?, None, ui).talk_time;
+        db.set_setting(&key, &serde_json::to_string(&a)?)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

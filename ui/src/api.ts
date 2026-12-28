@@ -86,7 +86,7 @@ export interface AppInfo {
   coverage_verified: number;
   coverage_supported: number;
   data_dir: string;
-  recording: { meeting_id: string; elapsed_ms: number; paused: boolean } | null;
+  recording: { meeting_id: string; elapsed_ms: number; paused: boolean; missing: TrackKind[] } | null;
   version: string;
   db_schema: number;
 }
@@ -152,7 +152,9 @@ export const api = {
     template_id?: string | null;
     cloud_policy?: CloudPolicy;
     locked_lang?: string | null;
-  }) => invoke<{ meeting_id: string; system_error: string | null }>("start_recording", { args }),
+    live_captions?: boolean;
+    live_lang?: string | null;
+  }) => invoke<{ meeting_id: string; system_error: string | null; mic_error: string | null }>("start_recording", { args }),
   pauseRecording: () => invoke<void>("pause_recording"),
   resumeRecording: () => invoke<void>("resume_recording"),
   stopRecording: () => invoke<string>("stop_recording"),
@@ -161,10 +163,11 @@ export const api = {
   rejectCorrection: (meetingId: string, id: number) => invoke<void>("reject_correction", { meetingId, id }),
   acceptCorrection: (meetingId: string, id: number) => invoke<void>("accept_correction", { meetingId, id }),
   rejectAllAi: (meetingId: string) => invoke<void>("reject_all_ai", { meetingId }),
-  editSegment: (segmentId: number, text: string) => invoke<void>("edit_segment", { segmentId, text }),
+  editSegment: (segmentId: number, text: string) =>
+    invoke<{ from: string; to: string; domain_id: string | null } | null>("edit_segment", { segmentId, text }),
   setActionDone: (meetingId: string, index: number, done: boolean) =>
     invoke<void>("set_action_done", { meetingId, index, done }),
-  exportMeeting: (id: string, format: "md" | "docx" | "txt", path: string) =>
+  exportMeeting: (id: string, format: "md" | "docx" | "pdf" | "txt", path: string) =>
     invoke<void>("export_meeting", { id, format, path }),
   minutesMarkdown: (id: string) => invoke<string>("minutes_markdown", { id }),
   defaultExportName: (id: string) => invoke<{ name: string }>("default_export_name", { id }),

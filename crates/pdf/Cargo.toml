@@ -1,0 +1,15 @@
+[package]
+name = "mra-pdf"
+description = "Minutes as PDF with the system's own CJK fonts (subset embedded, text searchable)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mra-core = { path = "../core" }
+anyhow.workspace = true
+tracing.workspace = true
+fontdb = "0.24"
+ttf-parser = "0.25"
+krilla = { version = "0.8.2", default-features = false, features = ["simple-text"] }
+unicode-segmentation = "1"

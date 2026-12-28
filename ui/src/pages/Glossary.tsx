@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api, Domain, Term } from "../api";
+import { v } from "../api3";
 import { useLang, useT } from "../i18n";
+import { useTx } from "../strings";
 
 export default function GlossaryPage() {
   const t = useT();
+  const tx = useTx();
+  const [origin, setOrigin] = useState<Record<string, [string, string]>>({});
+  const [learn, setLearn] = useState(true);
   const lang = useLang();
   const [domains, setDomains] = useState<Domain[]>([]);
   const [sel, setSel] = useState<string | null>(null);
@@ -23,11 +28,14 @@ export default function GlossaryPage() {
     [],
   );
   const loadTerms = useCallback(() => {
-    if (sel) api.listTerms(sel).then(setTerms);
+    if (!sel) return;
+    api.listTerms(sel).then(setTerms);
+    v.termOrigin(sel).then(setOrigin);
   }, [sel]);
 
   useEffect(() => {
     loadDomains();
+    api.getSetting("glossary_learn").then((s) => setLearn(s !== "0"));
   }, [loadDomains]);
   useEffect(loadTerms, [loadTerms]);
 
@@ -94,6 +102,17 @@ export default function GlossaryPage() {
           {msg && <span className="small">{msg}</span>}
           <input placeholder="🔍" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ marginLeft: "auto" }} />
         </div>
+        <label className="small">
+          <input
+            type="checkbox"
+            checked={learn}
+            onChange={(e) => {
+              setLearn(e.target.checked);
+              api.setSetting("glossary_learn", e.target.checked ? "1" : "0");
+            }}
+          />{" "}
+          {tx("learnToggle")}
+        </label>
         <div className="card row">
           <input placeholder={t("term")} value={draft.term} onChange={(e) => setDraft({ ...draft, term: e.target.value })} />
           <input
@@ -123,6 +142,7 @@ export default function GlossaryPage() {
                   <td>{x.term}</td>
                   <td className="small">{x.aliases.join(" | ")}</td>
                   <td className="small">
+                    {origin[x.id] && `${tx("learnFrom")}: ${origin[x.id][1]}`}
                     {x.source_url && (
                       <a href={x.source_url} target="_blank" rel="noreferrer">
                         {new URL(x.source_url, "https://x").hostname}

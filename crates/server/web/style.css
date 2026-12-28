@@ -192,3 +192,11 @@ ol.ctl { margin: 0; padding-left: 22px; } ol.ctl > li { margin: 8px 0; } ol.ctl 
 .sc-track .meter { width: 100%; margin: 8px 0; }
 .sc-steps { white-space: pre-line; margin: 6px 0; line-height: 1.6; }
 .sc-who { min-width: 9em; }
+
+/* PRD 5.15 */
+.spk .auto { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+.learnbar { position: sticky; top: 0; z-index: 5; padding: 10px 14px; border-color: var(--accent); }
+.learnbar input { width: 130px; }
+.pushpv { max-height: 280px; overflow: auto; margin: 0; padding: 12px 14px; box-shadow: none; }
+.pushpv pre { white-space: pre-wrap; font: inherit; margin: 6px 0 0; }
+.modal > .row { align-items: center; }
