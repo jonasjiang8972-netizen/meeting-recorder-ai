@@ -1,0 +1,36 @@
+# docker compose --env-file deploy/.env -f deploy/docker-compose.yml up -d
+services:
+  app:
+    image: ${MRA_IMAGE:-meeting-recorder-ai/server:latest}
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+      - ./models:/models
+    # Lite on a 2 GB VPS: keep headroom for the OS and Caddy.
+    mem_limit: ${MRA_MEM_LIMIT:-1600m}
+    expose:
+      - "8080"
+    ports:
+      # Only reachable from the server itself; Caddy serves the public HTTPS port.
+      - "127.0.0.1:8080:8080"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - app
+    mem_limit: 128m
+
+volumes:
+  caddy_data:

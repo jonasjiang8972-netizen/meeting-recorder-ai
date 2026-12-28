@@ -1,0 +1,11 @@
+# HTTPS is required: browsers only allow microphone recording on https://.
+# Caddy gets a Let's Encrypt certificate for MRA_DOMAIN automatically.
+{$MRA_DOMAIN} {
+	encode gzip
+	request_body {
+		max_size 600MB
+	}
+	reverse_proxy app:8080 {
+		header_up X-Forwarded-Proto {scheme}
+	}
+}

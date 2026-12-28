@@ -7,3 +7,7 @@ src-tauri/gen/
 .DS_Store
 *.tsbuildinfo
 src-tauri/binaries/
+deploy/.env
+deploy/data/
+deploy/models/
+deploy/vendor/*.tar.bz2
