@@ -240,3 +240,26 @@ async fn ai_provider_sees_placeholders_only() {
     assert_eq!(answer(c.chat_json(&req).await.unwrap().0), user);
     assert!(got.lock().unwrap().contains("华为"));
 }
+
+#[tokio::test]
+async fn local_only_meetings_stay_out_of_cross_summaries() {
+    let s = state::tests::state();
+    seed(&s, CloudPolicy::AllowCloud);
+    call(&s, "PUT", "/api/meetings/m1/ai/actions", Some(json!({"items": [{"task": "a"}]}))).await;
+    let has_ai = |v: Value| v["members"][0]["has_ai"].clone();
+    assert_eq!(has_ai(call(&s, "GET", "/api/cross?ids=m1", None).await.1), true);
+    call(&s, "PATCH", "/api/meetings/m1", Some(json!({"cloud_policy": "local_only"}))).await;
+    assert_eq!(has_ai(call(&s, "GET", "/api/cross?ids=m1", None).await.1), false);
+}
+
+#[tokio::test]
+async fn retranscribing_drops_old_ai_results() {
+    let s = state::tests::state();
+    seed(&s, CloudPolicy::AllowCloud);
+    call(&s, "PUT", "/api/meetings/m1/ai/actions", Some(json!({"items": [{"task": "a"}]}))).await;
+    assert!(!mra_core::ai::sections(&s.db.lock().unwrap(), "m1").unwrap().is_empty());
+    let _ = crate::manage::retranscribe(&s, "m1"); // no worker takes the job here
+    let db = s.db.lock().unwrap();
+    assert!(db.segments("m1").unwrap().is_empty());
+    assert!(mra_core::ai::sections(&db, "m1").unwrap().is_empty());
+}
