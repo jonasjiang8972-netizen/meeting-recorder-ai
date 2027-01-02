@@ -5,6 +5,7 @@
 //! font that has it, so mixed Chinese, Japanese, Korean and Latin text works.
 
 mod fonts;
+pub use fonts::NO_FONT;
 
 use anyhow::{anyhow, Result};
 use fonts::Fonts;
@@ -31,6 +32,11 @@ pub fn minutes_only_pdf(meeting: &Meeting, m: &Minutes, ui: UiLang) -> Result<Ve
     // The last block is the empty transcript's heading.
     blocks.pop();
     render(&meeting.title, &blocks, ui)
+}
+
+/// Any export layout, e.g. `export::translated_layout`. `ui` picks the fonts tried first.
+pub fn layout_pdf(title: &str, blocks: &[(Style, String)], ui: UiLang) -> Result<Vec<u8>> {
+    render(title, blocks, ui)
 }
 
 fn render(title: &str, blocks: &[(Style, String)], ui: UiLang) -> Result<Vec<u8>> {

@@ -6,6 +6,7 @@ use mra_core::dict::{Glossary, Term};
 use mra_core::langpack;
 use mra_core::ai::{Recording, UsageSink};
 use mra_core::llm::{LlmClient, OpenAiCompatClient, ProviderConfig};
+use mra_core::redact::{RedactOptions, Redacting};
 use mra_core::model::UiLang;
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -131,6 +132,15 @@ impl AppState {
         self.active_provider().map(|p| p.0.caps.prices).unwrap_or_default()
     }
 
+    /// What to hide from AI providers; None when the person turned it off.
+    pub fn redact_options(&self) -> Option<RedactOptions> {
+        if self.setting("redact_enabled").as_deref() == Some("0") {
+            return None;
+        }
+        let custom = self.setting("redact_custom").unwrap_or_default();
+        Some(RedactOptions::all(custom.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()))
+    }
+
     /// The active cloud provider with its key, if configured.
     pub fn llm_client(&self) -> Option<(Arc<dyn LlmClient>, String, String)> {
         let (cfg, key) = self.active_provider()?;
@@ -140,8 +150,8 @@ impl AppState {
     }
 
     /// The active provider's client, recording every call in the usage
-    /// ledger (PRD 5.9 U2) under `feature` ("pipeline" splits refine/generate).
-    pub fn llm_recording(&self, feature: &'static str, meeting_id: Option<&str>) -> Option<Recording<OpenAiCompatClient>> {
+    /// ledger (PRD 5.9 U2) and hiding sensitive text (PRD 5.15 W7), under `feature` ("pipeline" splits refine/generate).
+    pub fn llm_recording(&self, feature: &'static str, meeting_id: Option<&str>) -> Option<Recording<Redacting<OpenAiCompatClient>>> {
         let (cfg, key) = self.active_provider()?;
         let presets = cfg.caps.prices.clone();
         let provider = cfg.name.clone();
@@ -161,7 +171,7 @@ impl AppState {
                 tracing::warn!("usage ledger: {e:#}");
             }
         });
-        Some(Recording { inner: c, sink })
+        Some(Recording { inner: Redacting::new(c, self.redact_options()), sink })
     }
 
     /// True while a meeting is being processed, translated or AI-run.

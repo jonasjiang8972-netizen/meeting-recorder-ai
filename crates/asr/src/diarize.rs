@@ -275,6 +275,17 @@ pub fn voice(models_dir: &std::path::Path, threads: i32, clips: &[&[f32]]) -> an
     Ok(voice_with(&new_extractor(&emb, threads)?, clips))
 }
 
+/// One speaker's stretches, without those where others talk at the same time.
+pub fn clips<'a>(samples: &'a [f32], spans: &[Span], speaker: i32) -> Vec<&'a [f32]> {
+    let at = |t: f32| ((t.max(0.0) * SR as f32) as usize).min(samples.len());
+    let clear = |s: &Span| !spans.iter().any(|o| o.speaker != speaker && o.start < s.end && o.end > s.start);
+    let own: Vec<&Span> = spans.iter().filter(|s| s.speaker == speaker && s.end > s.start).collect();
+    let alone: Vec<&Span> = own.iter().copied().filter(|s| clear(s)).collect();
+    let secs: f32 = alone.iter().map(|s| s.end - s.start).sum();
+    let use_ = if secs >= MIN_VOICE_SECS as f32 { alone } else { own };
+    use_.into_iter().map(|s| &samples[at(s.start)..at(s.end)]).collect()
+}
+
 /// Mean of the normalised embeddings of up to 20 windows of 3 s, spread over
 /// all the speech, so one noisy stretch does not decide.
 fn voice_with(ex: &sherpa_onnx::SpeakerEmbeddingExtractor, clips: &[&[f32]]) -> Option<Vec<f32>> {

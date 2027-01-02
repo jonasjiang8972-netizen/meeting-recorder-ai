@@ -287,15 +287,7 @@ fn date_of(ms: i64) -> String {
 /// Hand edits to the action items (edit, tick done, add, remove).
 #[tauri::command(async)]
 pub fn ai_put_actions(state: State<AppState>, id: String, items: Vec<ActionItem>) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    let cur = ai::sections(&db, &id).map_err(err)?.into_iter().find(|s| s.section == "actions");
-    let (tid, model, hash) = match cur {
-        Some(s) => (s.template_id, s.model, s.src_hash),
-        None => (ai::DEFAULT_TEMPLATE.into(), String::new(), ai::transcript_hash(&db.segments(&id).map_err(err)?)),
-    };
-    let items: Vec<ActionItem> = items.into_iter().filter(|a| !a.task.trim().is_empty()).collect();
-    ai::save_section(&db, &id, "actions", &tid, &serde_json::to_value(&items).map_err(err)?, &model, &hash, true).map_err(err)?;
-    Ok(())
+    ai::save_edited_actions(&state.db.lock().unwrap(), &id, items).map_err(err)
 }
 
 /// Action items as CSV (task tools) or a Markdown checklist.
@@ -801,12 +793,7 @@ pub fn speaker_merge(state: State<AppState>, id: String, from: String, into: Str
     {
         let db = state.db.lock().unwrap();
         store::merge_speakers(&db, &id, &from, &into).map_err(err)?;
-        let key = format!("analysis:{id}");
-        let old = db.get_setting(&key).map_err(err)?.and_then(|s| serde_json::from_str::<mra_core::analyzer::Analysis>(&s).ok());
-        if let Some(mut a) = old {
-            a.talk_time = mra_core::analyzer::analyze(&db.segments(&id).map_err(err)?, None, ui).talk_time;
-            db.set_setting(&key, &serde_json::to_string(&a).map_err(err)?).map_err(err)?;
-        }
+        mra_core::analyzer::refresh_talk_time(&db, &id, ui).map_err(err)?;
     }
     crate::commands::write_archive(&state, &id);
     Ok(())

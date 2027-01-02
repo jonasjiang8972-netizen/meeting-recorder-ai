@@ -12,7 +12,8 @@ use mra_core::langpack::{self, coverage, APAC_POP_M};
 use mra_core::llm::{region_presets, OpenAiCompatClient, ProviderConfig};
 use mra_core::model::*;
 use mra_core::pipeline::{self, PipelineOptions};
-use mra_core::redact::{RedactOptions, Redactor};
+use mra_core::learn::{self, Learned};
+use mra_core::redact::Redactor;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -380,18 +381,10 @@ pub fn spawn_processing(app: AppHandle, meeting_id: String) {
         };
         let glossary = state.glossary(meeting.domain_id.as_deref());
         let client = state.llm_client();
-        let redact = if state.setting("redact_enabled").as_deref() != Some("0") {
-            let custom: Vec<String> = state
-                .setting("redact_custom")
-                .map(|s| s.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect())
-                .unwrap_or_default();
-            Some(RedactOptions::all(custom))
-        } else {
-            None
-        };
         let opt = PipelineOptions {
             ui_lang: state.ui_lang(),
-            redact,
+            // Redaction happens in the client (`llm_recording`), for every feature.
+            redact: None,
             template_hint: template_hint(meeting.template_id.as_deref()),
             refine_model: client.as_ref().map(|c| c.1.clone()).unwrap_or_default(),
             summary_model: client.as_ref().map(|c| c.2.clone()).unwrap_or_default(),
@@ -658,89 +651,26 @@ pub fn edit_segment(state: State<AppState>, segment_id: i64, text: String) -> Cm
     Ok((!known).then_some(Learnable { from, to, domain_id }))
 }
 
-/// What `glossary_learn` did, so it can be undone.
-#[derive(Serialize, Deserialize)]
-pub struct Learned {
-    term_id: String,
-    alias: String,
-    /// The term itself is new, not only the alias.
-    created: bool,
-}
-
 /// Adds "from is misheard for to" to a glossary and records the meeting.
 #[tauri::command(async)]
 pub fn glossary_learn(state: State<AppState>, meeting_id: String, domain_id: String, from: String, to: String) -> CmdResult<Learned> {
-    let clean = |s: String| s.trim().chars().take(100).collect::<String>();
-    let (from, to) = (clean(from), clean(to));
-    if from.is_empty() || to.is_empty() || from == to {
-        return Err("both words are needed and must differ".into());
-    }
-    let mut db = state.db.lock().unwrap();
-    if !db.domains().map_err(err)?.iter().any(|d| d.0 == domain_id) {
-        return Err("glossary not found".into());
-    }
-    let old = db.terms(&domain_id).map_err(err)?.into_iter().find(|t| t.term == to);
-    let created = old.is_none();
-    let mut t = old.unwrap_or_else(|| Term {
-        id: format!("user:{}", uuid::Uuid::new_v4().simple()),
-        domain_id,
-        term: to,
-        aliases: vec![],
-        lang: String::new(),
-        weight: 1.0,
-        note: String::new(),
-        source: "learned".into(),
-        source_url: String::new(),
-    });
-    if t.aliases.contains(&from) {
-        return Err("this is already in the glossary".into());
-    }
-    t.aliases.push(from.clone());
-    let term_id = t.id.clone();
-    let origin = db.term_meeting(&term_id).map_err(err)?.map_or(meeting_id, |m| m.0);
-    db.insert_terms(&[t]).map_err(err)?;
-    db.set_term_meeting(&term_id, &origin).map_err(err)?;
-    Ok(Learned { term_id, alias: from, created })
+    learn::learn(&mut state.db.lock().unwrap(), &meeting_id, &domain_id, &from, &to, "user").map_err(err)
 }
 
 #[tauri::command(async)]
 pub fn glossary_unlearn(state: State<AppState>, domain_id: String, learned: Learned) -> CmdResult<()> {
-    let mut db = state.db.lock().unwrap();
-    let Some(mut t) = db.terms(&domain_id).map_err(err)?.into_iter().find(|t| t.id == learned.term_id) else { return Ok(()) };
-    t.aliases.retain(|a| *a != learned.alias);
-    if learned.created && t.aliases.is_empty() {
-        return db.delete_term(&t.id).map_err(err);
-    }
-    let origin = db.term_meeting(&t.id).map_err(err)?;
-    db.insert_terms(&[t]).map_err(err)?;
-    match origin {
-        Some((m, _)) => db.set_term_meeting(&learned.term_id, &m).map_err(err),
-        None => Ok(()),
-    }
+    learn::unlearn(&mut state.db.lock().unwrap(), &domain_id, &learned).map_err(err)
 }
 
 /// Meetings learned terms came from: term id -> (meeting id, title).
 #[tauri::command(async)]
 pub fn term_origin(state: State<AppState>, domain_id: String) -> CmdResult<std::collections::HashMap<String, (String, String)>> {
-    let db = state.db.lock().unwrap();
-    let mut out = std::collections::HashMap::new();
-    for t in db.terms(&domain_id).map_err(err)?.into_iter().filter(|t| t.source == "learned") {
-        if let Some(m) = db.term_meeting(&t.id).map_err(err)? {
-            out.insert(t.id, m);
-        }
-    }
-    Ok(out)
+    learn::origins(&state.db.lock().unwrap(), &domain_id).map_err(err)
 }
 
 #[tauri::command(async)]
 pub fn set_action_done(state: State<AppState>, meeting_id: String, index: usize, done: bool) -> CmdResult<()> {
-    let db = state.db.lock().unwrap();
-    let (_, provider, model, mut m) = db.latest_summary(&meeting_id).map_err(err)?.ok_or("no minutes")?;
-    if let Some(a) = m.action_items.get_mut(index) {
-        a.done = done;
-    }
-    db.insert_summary(&meeting_id, &provider, &model, &m).map_err(err)?;
-    Ok(())
+    mra_core::ai::set_action_done(&state.db.lock().unwrap(), &meeting_id, index, done).map_err(err)
 }
 
 // ---------------------------------------------------------------- export
@@ -794,11 +724,10 @@ pub fn preview_cloud_payload(state: State<AppState>, id: String) -> CmdResult<St
     let segs = state.db.lock().unwrap().segments(&id).map_err(err)?;
     let chunks = make_chunks(&segs, 1500, state.ui_lang());
     let text = chunks.first().map(|c| c.text.clone()).unwrap_or_default();
-    if state.setting("redact_enabled").as_deref() == Some("0") {
-        return Ok(text);
-    }
-    let custom: Vec<String> = state.setting("redact_custom").map(|s| s.lines().map(String::from).collect()).unwrap_or_default();
-    Ok(Redactor::new().redact(&text, &RedactOptions::all(custom)))
+    Ok(match state.redact_options() {
+        Some(opt) => Redactor::new().redact(&text, &opt),
+        None => text,
+    })
 }
 
 // ---------------------------------------------------------------- glossary & templates

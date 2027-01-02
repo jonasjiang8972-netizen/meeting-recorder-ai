@@ -11,7 +11,7 @@ use crate::chunk::{make_chunks, Chunk};
 use crate::db::Db;
 use crate::llm::{chat_validated, ChatRequest, LlmClient, Usage};
 use crate::model::{ActionItem, CloudPolicy, EvidenceItem, MeetingStatus, Minutes, Segment, UiLang, OWNER_TBD};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, Context, Result};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1343,6 +1343,41 @@ pub fn delete_template(db: &Db, id: &str) -> Result<()> {
 
 // ---------------------------------------------------------------- pipeline
 
+/// Saves hand edits to the action items, in the AI result and in the minutes
+/// that exports and pushes read.
+pub fn save_edited_actions(db: &Db, meeting_id: &str, items: Vec<ActionItem>) -> Result<()> {
+    let items: Vec<ActionItem> = items.into_iter().filter(|a| !a.task.trim().is_empty()).collect();
+    let (tid, model, hash) = match sections(db, meeting_id)?.into_iter().find(|s| s.section == "actions") {
+        Some(s) => (s.template_id, s.model, s.src_hash),
+        None => (DEFAULT_TEMPLATE.into(), String::new(), transcript_hash(&db.segments(meeting_id)?)),
+    };
+    save_section(db, meeting_id, "actions", &tid, &serde_json::to_value(&items)?, &model, &hash, true)?;
+    if let Some((_, provider, model, mut m)) = db.latest_summary(meeting_id)? {
+        if m.action_items != items {
+            m.action_items = items;
+            db.insert_summary(meeting_id, &provider, &model, &m)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ticks an action item of the minutes, and the same item of the AI result.
+pub fn set_action_done(db: &Db, meeting_id: &str, index: usize, done: bool) -> Result<()> {
+    let (_, provider, model, mut m) = db.latest_summary(meeting_id)?.context("no minutes")?;
+    let Some(a) = m.action_items.get_mut(index) else { return Ok(()) };
+    a.done = done;
+    let task = a.task.clone();
+    db.insert_summary(meeting_id, &provider, &model, &m)?;
+    if let Some(s) = sections(db, meeting_id)?.into_iter().find(|s| s.section == "actions") {
+        let mut items = stored_result(db, meeting_id)?.action_items;
+        if let Some(a) = items.get_mut(index).filter(|a| a.task == task) {
+            a.done = done;
+            save_section(db, meeting_id, "actions", &s.template_id, &serde_json::to_value(&items)?, &s.model, &s.src_hash, true)?;
+        }
+    }
+    Ok(())
+}
+
 /// Runs the AI pass and stores it: sections, and the minutes in the existing
 /// schema when the run covers the full transcript sections.
 pub async fn run_and_store(
@@ -1725,6 +1760,24 @@ mod tests {
             db.insert_segment(&s).unwrap();
         }
         Mutex::new(db)
+    }
+
+    #[test]
+    fn edited_actions_reach_the_minutes_and_back() {
+        let db = db_with_meeting().into_inner().unwrap();
+        let item = |t: &str| ActionItem { task: t.into(), owner: "张伟".into(), due: String::new(), evidence: vec![2], done: false };
+        // Without minutes only the section is stored.
+        save_edited_actions(&db, "m", vec![item("a")]).unwrap();
+        assert!(db.latest_summary("m").unwrap().is_none());
+        db.insert_summary("m", "p", "x", &Minutes { summary: "s".into(), action_items: vec![item("a"), item("b")], ..Default::default() }).unwrap();
+        save_edited_actions(&db, "m", vec![item("a2"), item(" "), item("c")]).unwrap();
+        let (v, _, _, m) = db.latest_summary("m").unwrap().unwrap();
+        assert_eq!((v, m.summary.as_str()), (2, "s"));
+        assert_eq!(m.action_items, vec![item("a2"), item("c")]);
+        // Ticking in the minutes shows in the AI result too.
+        set_action_done(&db, "m", 1, true).unwrap();
+        assert!(db.latest_summary("m").unwrap().unwrap().3.action_items[1].done);
+        assert!(stored_result(&db, "m").unwrap().action_items[1].done);
     }
 
     #[tokio::test]

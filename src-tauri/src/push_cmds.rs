@@ -5,62 +5,18 @@
 
 use crate::keychain;
 use crate::state::AppState;
-use anyhow::{anyhow, ensure, Context, Result};
-use lettre::message::header::ContentType;
-use lettre::message::{Attachment, Mailbox, MultiPart, SinglePart};
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
+use anyhow::{anyhow, Result};
 use mra_core::export;
+use mra_core::mail::{Mail, Target};
 use mra_core::model::CloudPolicy;
-use mra_core::push::{self, Channel, Message, SendError, Webhook};
-use serde::{Deserialize, Serialize};
+use mra_core::push::{self, Channel, Message, Webhook};
 use serde_json::{json, Value};
-use std::time::Duration;
 use tauri::State;
 
 type CmdResult<T> = Result<T, String>;
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     format!("{e:#}")
-}
-
-/// The part of a target the UI may see.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Target {
-    /// Name the person gave it, e.g. "产品组群".
-    #[serde(default)]
-    pub name: String,
-    #[serde(default)]
-    pub signed: bool,
-    #[serde(default)]
-    pub mail: Option<Mail>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Mail {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub from: String,
-    /// Recipients, separated by commas.
-    pub to: String,
-    #[serde(default)]
-    pub attach_pdf: bool,
-}
-
-impl Mail {
-    fn boxes(&self) -> Result<(Mailbox, Vec<Mailbox>)> {
-        let from = self.from.trim().parse().context("sender address")?;
-        let to = self
-            .to
-            .split([',', ';', '，', '；'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.parse().with_context(|| format!("recipient address {s}")))
-            .collect::<Result<Vec<Mailbox>>>()?;
-        ensure!(!to.is_empty(), "no recipient");
-        Ok((from, to))
-    }
 }
 
 fn key(c: Channel) -> String {
@@ -185,7 +141,7 @@ pub fn push_history(state: State<AppState>, id: String) -> CmdResult<Vec<push::L
 }
 
 async fn deliver(state: &AppState, id: &str, c: Channel, mut m: Message, log: i64) -> CmdResult<()> {
-    let (n, r) = match prepare(state, id, c, &m) {
+    let (n, r) = match prepare(state, id, c) {
         Ok(Ready::Hook(h)) => {
             let mut save = |m: &Message| {
                 if let Err(e) = push::log_progress(&state.db.lock().unwrap(), log, m) {
@@ -194,23 +150,7 @@ async fn deliver(state: &AppState, id: &str, c: Channel, mut m: Message, log: i6
             };
             push::send(c, &h, &mut m, &mut save).await
         }
-        Ok(Ready::Mail(transport, mail)) => {
-            let send = || async {
-                transport.send((*mail).clone()).await.map(|_| ()).map_err(|e| {
-                    let s = format!("{e}");
-                    if e.is_permanent() || e.is_client() {
-                        SendError::Fatal(s)
-                    } else {
-                        SendError::Retry(s)
-                    }
-                })
-            };
-            let (n, r) = push::with_retry(Duration::from_secs(2), send).await;
-            if r.is_ok() {
-                m.sent = m.parts.len();
-            }
-            (n, r.map_err(|e| anyhow!("{e}")))
-        }
+        Ok(Ready::Mail { mail, password, pdf }) => mra_core::mail::send(&mail, &password, &mut m, pdf).await,
         Err(e) => (0, Err(e)),
     };
     let error = r.err().map(err);
@@ -220,28 +160,19 @@ async fn deliver(state: &AppState, id: &str, c: Channel, mut m: Message, log: i6
 
 enum Ready {
     Hook(Webhook),
-    Mail(AsyncSmtpTransport<Tokio1Executor>, Box<lettre::Message>),
+    Mail { mail: Mail, password: String, pdf: Option<(String, Vec<u8>)> },
 }
 
-fn prepare(state: &AppState, id: &str, c: Channel, m: &Message) -> Result<Ready> {
+fn prepare(state: &AppState, id: &str, c: Channel) -> Result<Ready> {
     let secret = keychain::get(&key(c))?;
     if c != Channel::Email {
         let s = secret.ok_or_else(|| anyhow!("the webhook address is missing from the keychain"))?;
         return Ok(Ready::Hook(serde_json::from_str(&s)?));
     }
     let mail = target(state, c).and_then(|t| t.mail).ok_or_else(|| anyhow!("e-mail is not set up"))?;
-    let pdf = if mail.attach_pdf { Some(pdf_without_transcript(state, id)?) } else { None };
-    let letter = letter(&mail, m, pdf)?;
-    let host = mail.host.trim();
-    // TLS always: from the start on port 465, else STARTTLS or nothing.
-    let b = if mail.port == 465 {
-        AsyncSmtpTransport::<Tokio1Executor>::relay(host)
-    } else {
-        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(host)
-    }?;
     let password = secret.ok_or_else(|| anyhow!("the mail password is missing from the keychain"))?;
-    let t = b.port(mail.port).credentials(Credentials::new(mail.user.trim().into(), password)).timeout(Some(Duration::from_secs(20))).build();
-    Ok(Ready::Mail(t, Box::new(letter)))
+    let pdf = if mail.attach_pdf { Some(pdf_without_transcript(state, id)?) } else { None };
+    Ok(Ready::Mail { mail, password, pdf })
 }
 
 /// Pushes never carry the transcript, so neither does the attachment.
@@ -252,40 +183,4 @@ fn pdf_without_transcript(state: &AppState, id: &str) -> Result<(String, Vec<u8>
         (db.get_meeting(id)?.ok_or_else(|| anyhow!("not found"))?, db.latest_summary(id)?.map(|x| x.3).unwrap_or_default())
     };
     Ok((format!("{}.pdf", export::archive_name(&m)), mra_pdf::minutes_only_pdf(&m, &mins, ui)?))
-}
-
-fn letter(mail: &Mail, m: &Message, pdf: Option<(String, Vec<u8>)>) -> Result<lettre::Message> {
-    let (from, to) = mail.boxes()?;
-    let mut b = lettre::Message::builder().from(from).subject(m.title.replace(['\r', '\n'], " "));
-    for t in to {
-        b = b.to(t);
-    }
-    let text = SinglePart::plain(push::plain_text(m));
-    Ok(match pdf {
-        Some((name, bytes)) => {
-            b.multipart(MultiPart::mixed().singlepart(text).singlepart(Attachment::new(name).body(bytes, ContentType::parse("application/pdf")?)))?
-        }
-        None => b.singlepart(text)?,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mail(to: &str) -> Mail {
-        Mail { host: "smtp.example.com".into(), port: 465, user: "me".into(), from: "Me <me@example.com>".into(), to: to.into(), attach_pdf: true }
-    }
-
-    #[test]
-    fn letter_has_subject_text_and_pdf() {
-        let m = Message { title: "周会\r\nBcc: x@evil.com".into(), parts: vec!["## 摘要\n- 好".into()], sent: 0 };
-        let l = letter(&mail("a@example.com, b@example.com"), &m, Some(("纪要.pdf".into(), b"%PDF-1".to_vec()))).unwrap();
-        assert_eq!(l.envelope().to().len(), 2);
-        let raw = String::from_utf8_lossy(&l.formatted()).into_owned();
-        assert!(raw.contains("application/pdf") && raw.contains("multipart/mixed"));
-        assert!(!raw.lines().any(|l| l.starts_with("Bcc:")));
-        assert!(letter(&mail("not an address"), &m, None).is_err());
-        assert!(letter(&mail(" ,"), &m, None).is_err());
-    }
 }

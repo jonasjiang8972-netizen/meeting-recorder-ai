@@ -110,17 +110,6 @@ fn names(spans: &[Span], pre: &str) -> HashMap<i32, String> {
     order.into_iter().enumerate().map(|(i, s)| (s, format!("{pre}{}", i + 1))).collect()
 }
 
-/// One speaker's stretches, without those where others talk at the same time.
-fn clips<'a>(samples: &'a [f32], spans: &[Span], speaker: i32) -> Vec<&'a [f32]> {
-    let at = |t: f32| ((t.max(0.0) * diarize::SR as f32) as usize).min(samples.len());
-    let clear = |s: &Span| !spans.iter().any(|o| o.speaker != speaker && o.start < s.end && o.end > s.start);
-    let own: Vec<&Span> = spans.iter().filter(|s| s.speaker == speaker && s.end > s.start).collect();
-    let alone: Vec<&Span> = own.iter().copied().filter(|s| clear(s)).collect();
-    let secs: f32 = alone.iter().map(|s| s.end - s.start).sum();
-    let use_ = if secs >= diarize::MIN_VOICE_SECS as f32 { alone } else { own };
-    use_.into_iter().map(|s| &samples[at(s.start)..at(s.end)]).collect()
-}
-
 /// Diarizes the meeting's tracks and labels its transcript lines. A no-op
 /// when the speaker models are not installed or the setting is off.
 pub fn diarize_meeting(state: &AppState, id: &str) -> Result<()> {
@@ -173,7 +162,7 @@ pub fn diarize_meeting(state: &AppState, id: &str) -> Result<()> {
         let voices: HashMap<i32, Vec<f32>> = if known.is_empty() {
             HashMap::new()
         } else {
-            infos.iter().filter_map(|i| Some((i.index, models.voice(&clips(&samples, &spans, i.index))?))).collect()
+            infos.iter().filter_map(|i| Some((i.index, models.voice(&diarize::clips(&samples, &spans, i.index))?))).collect()
         };
         let db = state.db.lock().unwrap();
         let segs: Vec<_> = db.segments(id)?.into_iter().filter(|s| s.track_kind == kind).collect();

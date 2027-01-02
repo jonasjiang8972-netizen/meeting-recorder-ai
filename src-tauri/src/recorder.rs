@@ -426,14 +426,21 @@ fn transcribe_one(
                 text_final: r.text,
                 asr_engine: r.engine,
             };
-            match db.lock().unwrap().insert_segment(&seg) {
-                Ok(stored) => emit(RecEvent::Segment { segment: stored, experimental: r.experimental, suggest_pack: r.suggest_pack }),
-                Err(e) => emit(RecEvent::AsrError { message: e.to_string() }),
-            }
+            store_segment(db, &seg, r.experimental, r.suggest_pack, emit);
         }
         Ok(_) => {}
         Err(e) => emit(RecEvent::AsrError { message: format!("{e:#}") }),
     }
+}
+
+/// Stores a line, then reports it. The database must be unlocked before `emit`
+/// runs: live captions write to it from there.
+pub(crate) fn store_segment(db: &Mutex<Db>, seg: &Segment, experimental: bool, suggest_pack: Option<String>, emit: &Emit) {
+    let stored = db.lock().unwrap().insert_segment(seg);
+    emit(match stored {
+        Ok(segment) => RecEvent::Segment { segment, experimental, suggest_pack },
+        Err(e) => RecEvent::AsrError { message: e.to_string() },
+    });
 }
 
 /// Transcribes a WAV from `from_ms` on (crash recovery, F-05). Returns the number of segments added.

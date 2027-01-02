@@ -13,6 +13,7 @@
 | `src-tauri` | 桌面应用：双轨采集（macOS Core Audio Process Tap、Windows WASAPI 回环、麦克风）、录音线程与对齐、模型下载（断点续传、SHA-256、国内镜像）、系统钥匙串、托盘与全局快捷键、Tauri 命令 |
 | `src-tauri/macos/ProcessTap.swift` | macOS 14.2+ 系统声音采集桥接（构建时由 `build.rs` 用 swiftc 编译） |
 | `ui` | React 界面：首次引导、录音、会议列表与详情（纪要/逐字稿/分析）、词库、设置 |
+| `crates/server` (`mra-server`) | 自托管 Web 版：浏览器录音/上传，服务器转写、说话人分离（含男女声）、BYOK 纪要；Docker Compose 部署，1 核 2 GB 可跑。见 [deploy/README.md](deploy/README.md) |
 | `resources` | 语言包目录 `langpacks.json`、内置行业词库种子 `domains.json`、纪要模板 `templates.json` |
 
 ## 开发

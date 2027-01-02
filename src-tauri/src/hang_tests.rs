@@ -140,6 +140,22 @@ fn commands_return_with_a_provider_selected() {
     check_all(&p);
 }
 
+/// Live captions write to the database from the recorder's callback.
+#[test]
+fn live_captions_do_not_block_the_transcriber() {
+    let (_app, p) = Probe::new();
+    p.returns("store_segment", |h| {
+        let st = h.state::<AppState>();
+        let emit = crate::live::wrap(&h, ID, None, true, std::sync::Arc::new(|_| {}));
+        let seg = st.db.lock().unwrap().segments(ID).unwrap().remove(0);
+        crate::recorder::store_segment(&st.db, &seg, false, None, &emit);
+    });
+    let st = p.app.state::<AppState>();
+    let db = st.db.lock().unwrap();
+    assert_eq!(db.segments(ID).unwrap().len(), 2);
+    assert_eq!(mra_core::store::captions(&db.conn, ID).unwrap().1.len(), 1);
+}
+
 #[test]
 fn zero_duration_is_filled_from_the_audio() {
     let (_app, p) = Probe::new();

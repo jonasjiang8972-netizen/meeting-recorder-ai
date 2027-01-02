@@ -63,32 +63,16 @@ impl Known {
         }))
     }
 
-    /// Forgets earlier recognition results; speakers are numbered anew.
     pub fn reset(&self, db: &mra_core::db::Db, id: &str) -> Result<()> {
-        for (track, idx, _) in vp::matches(db, id)? {
-            vp::clear_match(db, id, &track, idx)?;
-        }
-        Ok(())
+        vp::reset_matches(db, id)
     }
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    /// Names the meeting's speakers that match a known voice.
     pub fn apply(&self, db: &mra_core::db::Db, id: &str, found: &[(Speaker, Vec<f32>)]) -> Result<usize> {
-        let speakers: Vec<Vec<f32>> = found.iter().map(|f| f.1.clone()).collect();
-        let known: Vec<Vec<f32>> = self.0.iter().map(|k| k.1.clone()).collect();
-        let mut n = 0;
-        for (s, k, score) in vp::match_speakers(&speakers, &known) {
-            let (sp, who) = (&found[s].0, &self.0[k].0);
-            // Fails if someone in this meeting already has the name; then it stays as it is.
-            if store::rename_speaker(db, id, &sp.name, &who.name).is_ok() {
-                vp::save_match(db, id, &sp.track, sp.idx, &who.id, score)?;
-                n += 1;
-            }
-        }
-        Ok(n)
+        vp::apply(db, id, &self.0, found)
     }
 }
 
@@ -163,11 +147,5 @@ pub fn voices_delete(state: State<AppState>, id: Option<String>) -> CmdResult<()
 /// Which speakers of a meeting were named automatically: name -> score.
 #[tauri::command(async)]
 pub fn voice_matches(state: State<AppState>, id: String) -> CmdResult<BTreeMap<String, f32>> {
-    let db = state.db.lock().unwrap();
-    let sp = store::speakers(&db, &id).map_err(err)?;
-    Ok(vp::matches(&db, &id)
-        .map_err(err)?
-        .into_iter()
-        .filter_map(|(t, i, score)| Some((sp.iter().find(|s| s.track == t && s.idx == i)?.name.clone(), score)))
-        .collect())
+    vp::matched_names(&state.db.lock().unwrap(), &id).map_err(err)
 }
