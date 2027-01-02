@@ -104,6 +104,8 @@ pub fn retranscribe(state: &Shared, id: &str) -> R<()> {
         tx.execute("DELETE FROM corrections WHERE segment_id IN (SELECT id FROM segments WHERE meeting_id=?1)", [id])?;
         tx.execute("DELETE FROM segments WHERE meeting_id=?1", [id])?;
         tx.execute("DELETE FROM summaries WHERE meeting_id=?1", [id])?;
+        // Written from the old transcript; kept, they would come back as the new minutes.
+        tx.execute("DELETE FROM ai_outputs WHERE meeting_id=?1", [id])?;
         tx.execute("DELETE FROM jobs WHERE meeting_id=?1", [id])?;
         tx.execute("DELETE FROM chunk_jobs WHERE meeting_id=?1", [id])?;
         tx.execute("DELETE FROM web_speakers WHERE meeting_id=?1", [id])?;

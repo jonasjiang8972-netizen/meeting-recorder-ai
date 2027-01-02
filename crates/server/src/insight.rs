@@ -123,7 +123,7 @@ pub struct CrossQ {
 
 struct Members {
     key: String,
-    /// (id, title, started_at, has AI result)
+    /// (id, title, started_at, has an AI result that may go to the provider)
     list: Vec<(String, String, i64, bool)>,
 }
 
@@ -150,7 +150,8 @@ fn members(state: &Shared, q: &CrossQ) -> R<Members> {
     let mut list = Vec::new();
     for id in &ids {
         if let Some(m) = db.get_meeting(id)? {
-            let has = !ai::sections(&db, id)?.is_empty();
+            // Local-only meetings never leave the server, not even as minutes.
+            let has = m.cloud_policy != CloudPolicy::LocalOnly && !ai::sections(&db, id)?.is_empty();
             list.push((m.id, m.title, m.started_at, has));
         }
     }

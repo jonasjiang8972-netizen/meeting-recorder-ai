@@ -503,9 +503,11 @@ function startLive(ctx, stream, lang) {
 
 async function stopRecording() {
   const rec = S.rec; if (!rec) return; S.rec = null;
-  if (rec.live) { $('#brec').disabled = true; rec.liveResult = await rec.live.stop(); }
   const stop = (x) => new Promise((res) => { if (!x) return res(null); x.r.onstop = () => res(new Blob(x.chunks, { type: x.r.mimeType || rec.mime })); x.r.stop(); x.stream.getTracks().forEach((t) => t.stop()); });
-  const [micBlob, tabBlob] = await Promise.all([stop(rec.mic), stop(rec.tab)]);
+  // Stop recording first: the last captions can take up to 15 s to arrive.
+  const blobs = Promise.all([stop(rec.mic), stop(rec.tab)]);
+  if (rec.live) { $('#brec').disabled = true; rec.liveResult = await rec.live.stop(); }
+  const [micBlob, tabBlob] = await blobs;
   rec.ctx.close(); rec.lock?.release?.(); window.onbeforeunload = null;
   const ext = (rec.mime || '').includes('mp4') ? 'm4a' : (rec.mime || '').includes('ogg') ? 'ogg' : 'webm';
   await uploadMeeting({ mic: micBlob, system: tabBlob, ext, meta: rec });
@@ -1078,7 +1080,7 @@ Object.assign(STR, {
   cross: ['项目汇总', 'プロジェクトまとめ', 'Project summary'], glossary: ['词库', '用語集', 'Glossary'],
   crossIntro: ['按标签或手动挑选，把多场会议的 AI 结果汇总成一份项目进展。只读取各场已生成的 AI 结果，不重读全文。', 'タグまたは手動選択で、複数会議の AI 結果をまとめます。', 'Combine the AI results of several meetings, by tag or by hand.'],
   byTag: ['按标签', 'タグで選ぶ', 'By tag'], pickTag: ['选择标签…', 'タグを選択…', 'Pick a tag…'], byPick: ['在会议库勾选会议后点“汇总所选”。', 'ライブラリで会議を選び「まとめる」を押してください。', 'Or select meetings in the Library and press “Summarize selected”.'],
-  members: ['包含的会议', '対象の会議', 'Meetings'], noAi: ['无 AI 结果，跳过', 'AI 結果なし・除外', 'No AI result, skipped'],
+  members: ['包含的会议', '対象の会議', 'Meetings'], noAi: ['仅本地或无 AI 结果，跳过', 'ローカルのみ・AI 結果なしは除外', 'Local only or no AI result, skipped'],
   runCross: ['生成汇总…', 'まとめを生成…', 'Summarize…'], crossStale: ['会议有变化，可重新汇总', '会議が更新されています', 'Meetings changed since this summary'],
   overview: ['总体进展', '全体の進捗', 'Overview'], timeline: ['时间线', 'タイムライン', 'Timeline'], actionTrack: ['待办跟踪', 'ToDo 追跡', 'Action tracking'],
   st_open: ['未完成', '未完了', 'Open'], st_done: ['已完成', '完了', 'Done'], st_maybe_done: ['可能已完成', '完了の可能性', 'Maybe done'],

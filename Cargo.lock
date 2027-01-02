@@ -3123,7 +3123,7 @@ checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
 name = "meeting-recorder-ai"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3272,7 +3272,7 @@ dependencies = [
 
 [[package]]
 name = "mra-asr"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "hound",
@@ -3284,7 +3284,7 @@ dependencies = [
 
 [[package]]
 name = "mra-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "mra-local-llm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "llama-cpp-2",
@@ -3325,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "mra-media"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "hound",
@@ -3336,7 +3336,7 @@ dependencies = [
 
 [[package]]
 name = "mra-pdf"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "fontdb",
@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "mra-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
